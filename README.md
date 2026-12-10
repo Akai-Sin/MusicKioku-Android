@@ -43,3 +43,7 @@ Xem `PARITY.md`. Không phát hành APK chính thức khi chưa hoàn thành cá
 ## Repository
 
 Mã nguồn Android phát triển độc lập tại `Akai-Sin/MusicKioku-Android`. Không chỉnh sửa repo PC. GitHub Actions sẽ cung cấp APK debug khi build và xác minh chữ ký thành công.
+
+## Online lyrics
+
+Now Playing includes an explicit LRCLIB lookup. With consent, it sends only track title, artist, album and duration to LRCLIB over HTTPS; no account credentials or local paths. Valid synced lyrics are cached locally. Android build and runtime verification remain required.

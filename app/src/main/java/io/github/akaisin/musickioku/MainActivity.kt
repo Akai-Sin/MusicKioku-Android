@@ -91,6 +91,10 @@ private fun MusicKioku(player: MediaController?, store: Library) {
     var speed by remember { mutableFloatStateOf(1f) }
     var semitones by remember { mutableIntStateOf(0) }
     var lyricRevision by remember { mutableIntStateOf(0) }
+    var lyricsLoading by remember { mutableStateOf(false) }
+    var lyricConsent by remember { mutableStateOf(false) }
+    var lookupSong by remember { mutableStateOf<Song?>(null) }
+    var lookupDuration by remember { mutableLongStateOf(0L) }
     val lyrics = remember(activeId, lyricRevision) { Lyrics.parse(store.lyrics(activeId)) }
     fun persist(value: List<Song>) { library = value; store.save(value) }
     fun play(songs: List<Song>, index: Int) {
@@ -217,6 +221,19 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                     Text(artist,color=Muted)
                                     TextButton(onClick={showInfo=true}, enabled=activeId.isNotBlank()){Text("Song Info")}
                                     Row { TextButton(enabled=activeId.isNotBlank(),onClick={lyricTarget.value=activeId; lyricPicker.launch(arrayOf("*/*"))}){Text("Import LRC")}; TextButton(enabled=selected!=null,onClick={persist(library.map{if(it.uri==activeId)it.copy(liked=!it.liked)else it})}){Text(if(selected?.liked==true)"♥ Liked" else "♡ Like")} }
+                                    TextButton(
+                                        enabled = activeId.isNotBlank() && artist.isNotBlank() && title.isNotBlank() && duration > 0 && !lyricsLoading,
+                                        onClick = {
+                                            val currentPlayer = player
+                                            val id = currentPlayer?.currentMediaItem?.mediaId
+                                            if (currentPlayer != null && !id.isNullOrBlank()) {
+                                                lookupSong = Song(id, currentPlayer.mediaMetadata.title?.toString().orEmpty(),
+                                                    currentPlayer.mediaMetadata.artist?.toString().orEmpty(),
+                                                    album = currentPlayer.mediaMetadata.albumTitle?.toString().orEmpty())
+                                                lookupDuration = currentPlayer.duration
+                                                lyricConsent = true
+                                            }
+                                        }) { Text(if (lyricsLoading) "Finding lyrics…" else "Find synced lyrics (LRCLIB)") }
                                     val current = Lyrics.active(lyrics,pos)
                                     if(lyrics.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth().background(Brush.verticalGradient(listOf(Panel,Black)),RoundedCornerShape(16.dp)),contentAlignment=Alignment.Center){Text("♫\nNo synced lyrics",color=Muted)}
                                     else {
@@ -293,6 +310,33 @@ private fun MusicKioku(player: MediaController?, store: Library) {
             }
         }
         }
+        if (lyricConsent) AlertDialog(
+            onDismissRequest = { lyricConsent = false; lookupSong = null },
+            title = { Text("Find synced lyrics") },
+            text = { Text("Send the track title, artist, album and duration to LRCLIB over HTTPS? Existing lyrics are replaced only if a valid synced result is found.") },
+            confirmButton = { TextButton(onClick = {
+                val song = lookupSong
+                val requestedDuration = lookupDuration
+                lyricConsent = false; lookupSong = null
+                if (song != null && !lyricsLoading) {
+                    lyricsLoading = true
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                OnlineLyrics.fetch(song.title, song.artist, song.album, requestedDuration)
+                            }
+                            store.saveLyrics(song.uri, result)
+                            lyricRevision++
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = e.message ?: "Lyrics lookup failed."
+                        } finally { lyricsLoading = false }
+                    }
+                }
+            }) { Text("Find lyrics") } },
+            dismissButton = { TextButton(onClick = { lyricConsent = false; lookupSong = null }) { Text("Cancel") } }
+        )
         if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column { Text(title);Text(streamInfo,color=Muted);Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");Text("Decoded media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
         if(addUrl) AlertDialog(onDismissRequest={addUrl=false},title={Text("Add direct audio URL")},text={Column { OutlinedTextField(url,{url=it},label={Text("HTTPS media URL")});OutlinedTextField(urlTitle,{urlTitle=it},label={Text("Title")});Text("Only direct media URLs you are authorized to access.",color=Muted) }},confirmButton={TextButton(onClick={val u=Uri.parse(url.trim());if(u.scheme=="https" && !u.host.isNullOrBlank() && u.userInfo==null){persist((library+Song(u.toString(),urlTitle.ifBlank{u.lastPathSegment?:"Audio"})).distinctBy{it.uri});url="";urlTitle="";addUrl=false}else error="Enter a valid HTTPS audio URL."}){Text("Add")}},dismissButton={TextButton(onClick={addUrl=false}){Text("Cancel")}})
         if(error.isNotBlank()) AlertDialog(onDismissRequest={error=""},title={Text("MusicKioku")},text={Text(error)},confirmButton={TextButton(onClick={error=""}){Text("OK")}})

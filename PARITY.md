@@ -11,7 +11,7 @@
 | Bit-perfect and DSP | Not implemented; normal Android mixer | Android 14+ supported USB mixer attributes / device route checks; bypass with truthful telemetry, EQ/limiter/reverb/crossfeed |
 | Lossless bridge | Not implemented | Port supported adapters, validated format and lawful download/export, priority and source switching |
 | Adaptive buffer and next-track preload | Media3 normal playback buffer only | Implement bounded preloading/invalidation and source resolver |
-| Lyrics | LRC file import and line sync | Online lyric providers, word timings, translations/romanization and theme matching |
+| Lyrics | LRC file import, line sync and user-initiated LRCLIB cached lookup (not runtime-verified) | Provider fallback, word timings, translations/romanization and theme matching |
 | Extensions | Not implemented | Review and port desktop runtime, sandbox, permissions, repository integrity, Android browser authentication |
 | Vault | No online credentials stored | Android Keystore-backed session encryption and consent, migration, logout and revocation |
 | Themes/branding | 30 desktop preset static palettes, dark layout based on supplied PC screenshots, desktop icon synchronized from the current PC repository | Verify all current MusicKioku assets, port all theme-specific artwork effects, animation and layouts, responsive desktop-equivalent layouts and accessibility |

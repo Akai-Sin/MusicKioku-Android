@@ -21,7 +21,7 @@ internal object NativeMixerTransport {
     external fun transitionFrame():Long
     external fun setTempo(speed:Float,keepPitch:Boolean,semitones:Int):Boolean
     external fun setHush(on:Boolean):Boolean
-    // Replacement seek primitive; sink flush and clock rebase still pending.
+    // Replacement seek, executed only by the output worker.
     external fun replaceSeekLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,playing:Boolean):Long
     external fun positionMs():Long
     external fun configureDsp(enabled:Boolean,gains:FloatArray,noClip:Boolean,limit:Boolean,crossfeed:Int,mono:Boolean,balance:Int,reverb:Int,room:Int):Boolean
@@ -42,7 +42,7 @@ internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
-        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
@@ -78,9 +78,11 @@ internal object DesktopAudioTrackOutput {
             var lastVolume=volume().coerceIn(0f,1f)
             track.setVolume(lastVolume)
             var isPaused=paused()
-            val clock=HandoffClock(trackUid,atMs,duration,(rate*2/1000).coerceAtLeast(2))
+            var clock=HandoffClock(trackUid,atMs,duration,(rate*2/1000).coerceAtLeast(2))
             var heard=clock.heard(0)
             var generation=1L
+            var nativeOrigin=0L
+            var currentUri=uri
             var attempted:NextLocalOffer?=null
             data class Prepared(val offer:NextLocalOffer,val length:Long,val lead:Long)
             var prepared:Prepared?=null
@@ -147,8 +149,8 @@ internal object DesktopAudioTrackOutput {
                     val g=NativeMixerTransport.generation()
                     if(g!=generation){
                         val (offer,length,lead)=prepared?:return -1
-                        if(!clock.begin(g,offer.uid,length,NativeMixerTransport.transitionFrame(),lead))return -1
-                        sourceDuration=length;generation=g;prepared=null;attempted=null
+                        if(!clock.begin(g,offer.uid,length,NativeMixerTransport.transitionFrame()-nativeOrigin,lead))return -1
+                        sourceDuration=length;generation=g;currentUri=offer.uri;prepared=null;attempted=null
                     }
                     if(!clock.record(n/2,NativeMixerTransport.positionMs()))return -1
                 }
@@ -158,6 +160,33 @@ internal object DesktopAudioTrackOutput {
                     if(NativeMixerTransport.readSpectrum(spectrum))SpectrumStatus.publish(request,spectrum)
                 }
                 return n
+            }
+            fun seekControl():PcmOutputPump.Control{
+                val request=seekRequest()?:return PcmOutputPump.Control.NONE
+                // Never apply a seek to an already-rendered different song.
+                if(request.uid!=heard.uid||request.generation!=heard.generation||
+                    generation!=heard.generation||request.source!=currentUri)return PcmOutputPump.Control.NONE
+                val playing=!paused()
+                val length=try{
+                    context.contentResolver.openAssetFileDescriptor(currentUri,"r")?.use{
+                        if(it.length<=0L||it.startOffset<0L)-1L
+                        else NativeMixerTransport.replaceSeekLocal(generation,it.parcelFileDescriptor.fd,
+                            it.startOffset,it.length,request.atMs,playing)
+                    }?:-1L
+                }catch(_:Exception){-1L}
+                if(length<=0)return PcmOutputPump.Control.NONE
+                // The replacement has committed. Discard old queued PCM only now.
+                val nextGeneration=NativeMixerTransport.generation()
+                val frame=NativeMixerTransport.transitionFrame()
+                if(nextGeneration!=generation+1||frame<nativeOrigin)return PcmOutputPump.Control.ERROR
+                track.pause();track.flush()
+                generation=nextGeneration;nativeOrigin=frame;sourceDuration=length
+                prepared=null;attempted=null;hushed=false
+                if(!NativeMixerTransport.setHush(false))return PcmOutputPump.Control.ERROR
+                clock=HandoffClock(request.uid,request.atMs,length,(rate*2/1000).coerceAtLeast(2),generation)
+                heard=clock.heard(0);isPaused=paused()
+                onState(isPaused,heard)
+                return PcmOutputPump.Control.RESET
             }
             return PcmOutputPump.run(::readPcm,
                 {pcm,offset,count->
@@ -182,7 +211,7 @@ internal object DesktopAudioTrackOutput {
                     attempted=null
                     hushed=on
                     NativeMixerTransport.setHush(on)
-                })
+                },control=::seekControl)
         }catch(_:InterruptedException){
             Thread.currentThread().interrupt()
             return PcmOutputPump.Result.CANCELLED

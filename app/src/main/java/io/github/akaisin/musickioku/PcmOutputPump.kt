@@ -3,10 +3,11 @@ package io.github.akaisin.musickioku
 /** Transport only: the Rust mixer produces interleaved float stereo. */
 internal object PcmOutputPump {
     enum class Result { COMPLETE, CANCELLED, SOURCE_ERROR, OUTPUT_ERROR, STALLED }
+    enum class Control { NONE, RESET, ERROR }
     fun run(read:(FloatArray)->Int,write:(FloatArray,Int,Int)->Int,head:()->Long,
             now:()->Long,wait:()->Unit,cancelled:()->Boolean,
             paused:()->Boolean={false},onPause:(Boolean)->Unit={},onPlayed:(Long)->Unit={},
-            fadeFrames:Int=0,hardPause:()->Boolean={false},onHush:(Boolean)->Boolean={true}):Result {
+            fadeFrames:Int=0,hardPause:()->Boolean={false},onHush:(Boolean)->Boolean={true},control:()->Control={Control.NONE}):Result {
         val pcm=FloatArray(4096)
         val mask=0xffffffffL
         var lastHead=head() and mask
@@ -23,6 +24,7 @@ internal object PcmOutputPump {
         var lastPause:Boolean?=null
         var hush=false
         var fadeLeft=0
+        var reset=false
         fun sinkPause(p:Boolean){
             if(lastPause!=p){onPause(p);lastPause=p;progress=now();updateHead()}
         }
@@ -31,6 +33,17 @@ internal object PcmOutputPump {
         // Focus loss/noisy output bypasses this delay and pauses immediately.
         fun gate(writing:Boolean=false,eof:Boolean=false):Result?{
             while(!cancelled()){
+                when(control()){
+                    Control.ERROR->return Result.OUTPUT_ERROR
+                    Control.RESET->{
+                        // Control paused/flushed the sink before returning RESET.
+                        // Old queued PCM and unaccepted samples are no longer valid.
+                        lastHead=head() and mask;played=0;written=0
+                        progress=now();lastPause=null;hush=false;fadeLeft=0;reset=true
+                        return null
+                    }
+                    Control.NONE->Unit
+                }
                 if(!paused()){
                     if(hush){
                         if(!onHush(false))return Result.SOURCE_ERROR
@@ -55,16 +68,29 @@ internal object PcmOutputPump {
             }
             return Result.CANCELLED
         }
-        while(!cancelled()){
+        render@ while(!cancelled()){
             gate()?.let{return it}
+            if(reset){reset=false;continue@render}
             val count=read(pcm)
             if(count<0||count>pcm.size||count%2!=0)return Result.SOURCE_ERROR
-            if(count==0)break
+            if(count==0){
+                progress=now()
+                while(played<written){
+                    gate(eof=true)?.let{return it}
+                    if(reset){reset=false;continue@render}
+                    updateHead()
+                    if(played>=written)break
+                    if(now()-progress>=3000)return Result.STALLED
+                    wait()
+                }
+                return if(cancelled())Result.CANCELLED else Result.COMPLETE
+            }
             if(hush)fadeLeft=(fadeLeft-count/2).coerceAtLeast(0)
             var offset=0
             progress=now()
             while(offset<count){
                 gate(writing=true)?.let{return it}
+                if(reset){reset=false;continue@render}
                 val n=write(pcm,offset,count-offset)
                 if(n<0||n>count-offset||n%2!=0)return Result.OUTPUT_ERROR
                 if(n>0){offset+=n;written+=n/2;progress=now()}
@@ -73,16 +99,6 @@ internal object PcmOutputPump {
                 if(n==0)wait()
             }
         }
-        if(cancelled())return Result.CANCELLED
-        progress=now()
-        // Keep the sink running until every accepted frame has played.
-        while(played<written){
-            gate(eof=true)?.let{return it}
-            updateHead()
-            if(played>=written)break
-            if(now()-progress>=3000)return Result.STALLED
-            wait()
-        }
-        return Result.COMPLETE
+        return Result.CANCELLED
     }
 }

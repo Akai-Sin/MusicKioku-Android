@@ -64,5 +64,25 @@ fun main(){
     var hardAt=0L
     check(PcmOutputPump.run({error("must not decode")},{_,_,_->error("must not write")},{0L},{hardAt},{hardAt+=10},{hardAt>=50},
         paused={true},fadeFrames=9600,hardPause={true},onHush={error("hard pause must not ramp")})==PcmOutputPump.Result.CANCELLED)
+    // Seek in a partially written block: drop its remainder and rebase
+    // the device head. The new block is written at offset zero.
+    var seekTime=0L;var h=0L;var accepted2=0L;var r2=0;var w2=0
+    var resetWanted=false
+    val seekResult=PcmOutputPump.run({when(r2++){0->8;1->4;else->0}},
+        {_,offset,n->
+            if(w2++==0){check(offset==0&&n==8);accepted2++;resetWanted=true;2}
+            else{check(offset==0&&n==4);accepted2+=2;4}
+        },{h},{seekTime},{seekTime+=5;h=accepted2},{false},
+        control={
+            if(resetWanted){resetWanted=false;h=0;accepted2=0;PcmOutputPump.Control.RESET}
+            else PcmOutputPump.Control.NONE
+        })
+    check(seekResult==PcmOutputPump.Result.COMPLETE&&r2==3&&w2==2&&h==2L)
+    // A paused worker must still process a seek without decoding.
+    var pausedTime=0L;var didReset=false
+    check(PcmOutputPump.run({error("paused read")},{_,_,_->error("paused write")},{0L},{pausedTime},
+        {pausedTime+=10},{pausedTime>=50},paused={true},control={
+            if(!didReset){didReset=true;PcmOutputPump.Control.RESET}else PcmOutputPump.Control.NONE
+        })==PcmOutputPump.Result.CANCELLED&&didReset)
     println("Float PCM output pump: partial writes, EOF drain, wrap, cancellation, pause/resume, native hush and hard pause passed")
 }

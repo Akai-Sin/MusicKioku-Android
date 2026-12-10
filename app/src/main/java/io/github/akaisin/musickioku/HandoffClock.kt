@@ -1,10 +1,10 @@
 package io.github.akaisin.musickioku
 
 /** Tracks the one rendered-ahead song until its first frame reaches the sink. */
-internal class HandoffClock(uid:Long,atMs:Long,duration:Long,private val delayFrames:Int){
+internal class HandoffClock(uid:Long,atMs:Long,duration:Long,private val delayFrames:Int,initialGeneration:Long=1){
     data class Heard(val generation:Long,val uid:Long,val positionMs:Long,val durationMs:Long)
     private data class Segment(val generation:Long,val uid:Long,val duration:Long,val origin:Long,val clock:RenderedClock)
-    private var current=Segment(1,uid,duration,0,RenderedClock(atMs,delayFrames))
+    private var current=Segment(initialGeneration,uid,duration,0,RenderedClock(atMs,delayFrames))
     private var pending:Segment?=null
     private var rendered=0L
     private var played=0L

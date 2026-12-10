@@ -269,7 +269,14 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         val old=queue.current?.uid
         queue.select(mediaItemIndex)
         if(old!=queue.current?.uid)duration=0
-        pos=positionMs.coerceAtLeast(0).let{if(duration>0)it.coerceAtMost((duration-1).coerceAtLeast(0))else it}
+        val target=positionMs.coerceAtLeast(0).let{if(duration>0)it.coerceAtMost((duration-1).coerceAtLeast(0))else it}
+        val uri=queue.current?.item?.localConfiguration?.uri
+        if(old!=null&&old==queue.current?.uid&&uri!=null&&active!=null&&engine.seekLocal(uri,old,target)){
+            // Keep old position until the worker acknowledges the replacement.
+            clearCue();engine.offerNext(null)
+            return done()
+        }
+        pos=target
         stopSource();error=null
         if(prepared||wantPlay)startSelected() else status=Player.STATE_IDLE
         return done()

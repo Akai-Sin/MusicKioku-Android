@@ -31,3 +31,5 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 | Shuffle | Original desktop artist/album dithered shuffle extracted; UID-based queue reorder/restore, JNI and MediaSession flag (CI 48592604312 passed) | Provider metadata, explicit filter, smart-shuffle recommendations and device integration |
 
 | Seek fade | Original Meter SeekTail and 10 ms replacement-decoder overlap plus generation-checked JNI primitive (CI pending) | Worker command integration, sink flush/rebase, in-place seek dispatch, device validation |
+
+| Seek | PC SeekTail replacement CI 48599583502 passed; internal seek mailbox, sink flush and generation clock rebase (CI pending) | Device verification, near-EOF/overlapping handoff recovery, manual transition and service activation |

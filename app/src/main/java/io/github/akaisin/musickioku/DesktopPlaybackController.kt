@@ -8,12 +8,12 @@ import android.content.SharedPreferences
  * owns the native session and AudioTrack. The caller must hold media focus and
  * stop Media3 before using this controller. No playback is started on creation.
  *
- * Seek currently reopens a local decoder; in-place PC SeekTail and click-free
- * pause ramps are pending. The clock follows rendered Tempo timestamps and played frames.
+ * Seek replaces a local decoder on the same mixer and sink when ready. The clock follows rendered Tempo timestamps and played frames.
  */
 internal class DesktopPlaybackController(context:Context):AutoCloseable {
     private val app=context.applicationContext
     private val commands=PlaybackCommands<Uri>()
+    private val seeks=SeekMailbox<Uri>()
     val state get()=commands.snapshot
     @Volatile private var immediatePause=false
     @Volatile private var nextOffer:NextLocalOffer?=null
@@ -31,7 +31,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     fun setVolume(v:Float){if(v.isFinite())volume=v.coerceIn(0f,1f)}
     private val worker=Thread({runWorker()},"MusicKioku-RustPlayback").apply{isDaemon=true;start()}
     fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0):Boolean{
-        immediatePause=initiallyPaused;return commands.play(uri,rate,atMs,initiallyPaused,trackUid)
+        seeks.clear();immediatePause=initiallyPaused;return commands.play(uri,rate,atMs,initiallyPaused,trackUid)
     }
     fun pause(immediate:Boolean=false):Boolean{
         // Do not downgrade a safety pause with a later ordinary Pause.
@@ -39,12 +39,17 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
         return commands.pause(true)
     }
     fun resume():Boolean{val ok=commands.pause(false);immediatePause=false;return ok}
-    fun seek(atMs:Long)=commands.seek(atMs)
-    fun stop()=commands.stop()
+    fun seekLocal(uri:Uri,uid:Long,atMs:Long):Boolean{
+        val s=commands.snapshot
+        if(s.trackUid!=uid||atMs<0||s.durationMs<=0||atMs>=s.durationMs||
+            s.state !in setOf(PlaybackCommands.State.PLAYING,PlaybackCommands.State.PAUSED))return false
+        seeks.offer(SeekMailbox.Request(s.id,uid,s.generation,uri,atMs));return true
+    }
+    fun stop(){seeks.clear();commands.stop()}
     override fun close(){
         eqStore.prefs.unregisterOnSharedPreferenceChangeListener(settingsListener)
         dspStore.prefs.unregisterOnSharedPreferenceChangeListener(settingsListener)
-        commands.close()
+        seeks.clear();commands.close()
     }
     private fun runWorker(){
         var previous=0L
@@ -56,6 +61,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
                     cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},hardPause={immediatePause},volume={volume},
                     tempo={tempo},effects={effects},trackUid=r.trackUid,
                     nextOffer={nextOffer?.takeIf{it.requestId==r.id}},
+                    seekRequest={seeks.take(r.id)},
                     onState={paused,heard->
                         commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,heard.positionMs,heard.durationMs,heard.uid,heard.generation)
                     })

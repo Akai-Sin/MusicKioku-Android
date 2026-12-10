@@ -19,5 +19,12 @@ fun main(){
     check(c.heard(9695).generation==2L)
     check(c.heard(9696).generation==3L)
     check(c.heard(12096).positionMs==50L)
+    val seek=HandoffClock(12,500,3000,96,initialGeneration=9)
+    check(seek.heard(0).generation==9L&&seek.heard(0).positionMs==500L)
+    check(seek.record(4800,600))
+    check(seek.heard(2496).positionMs==550L)
+    check(seek.begin(10,13,2000,4800,0))
+    check(seek.record(4800,100))
+    check(seek.heard(4896).uid==13L)
     println("Handoff clock: generation, delayed metadata, repeat identity and bounds passed")
 }

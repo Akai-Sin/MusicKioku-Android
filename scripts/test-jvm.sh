@@ -59,3 +59,6 @@ java -jar "$work/cue-planner.jar"
 
 kotlinc "$src/ManualHandoff.kt" scripts/ManualHandoffTest.kt -include-runtime -d "$work/manual-handoff.jar"
 java -jar "$work/manual-handoff.jar"
+
+kotlinc "$src/SourceCompatibility.kt" scripts/SourceCompatibilityTest.kt -include-runtime -d "$work/source-compatibility.jar"
+java -jar "$work/source-compatibility.jar"

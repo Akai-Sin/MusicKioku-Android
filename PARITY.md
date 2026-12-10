@@ -34,4 +34,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Seek | PC SeekTail replacement CI 48599583502 passed; internal seek mailbox, sink flush and generation clock rebase (CI 48603317609 passed) | Device verification, near-EOF/overlapping handoff recovery, manual transition and service activation |
 
-| Manual track transition | Internal worker mailbox, PC-style fade/quick cut, retained or flushed AudioTrack buffer and heard-generation handoff (CI pending) | Older outgoing PC multi-source quick ramp, manual lead probe, source fallback and device/service verification |
+| Manual track transition | Internal worker mailbox, PC-style fade/quick cut, retained or flushed AudioTrack buffer and heard-generation handoff (CI 48613559360 passed) | Older outgoing PC multi-source quick ramp, manual lead probe, source fallback and device/service verification |
+
+| Source compatibility | Shared URI policy and independent native decoder/seek preflight, bounded file region, backend decision tests (CI pending) | Integrate service routing, exclusive ownership and recoverable runtime fallback; device verification |

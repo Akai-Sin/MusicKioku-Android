@@ -179,7 +179,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     }
     private fun startSelected(){
         val uri=queue.current?.item?.localConfiguration?.uri
-        if(uri==null||uri.scheme!="content"||!NativeCore.available){
+        if(uri==null||!SourceCompatibility.localCandidate(uri.scheme,uri.authority)||!NativeCore.available){
             fail("Unsupported local Rust source");return
         }
         val uid=queue.current?.uid?:return

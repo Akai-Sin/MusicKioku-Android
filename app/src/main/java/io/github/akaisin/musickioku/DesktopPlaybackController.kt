@@ -44,7 +44,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     fun manualLocal(uri:Uri,uid:Long,atMs:Long,fade:ManualFade):Boolean{
         val s=commands.snapshot
         if(atMs<0||s.state !in setOf(PlaybackCommands.State.PLAYING,PlaybackCommands.State.PAUSED)||
-            uri.scheme!="content"||uri.authority !in setOf("media","com.android.providers.media.documents","com.android.externalstorage.documents"))return false
+            !SourceCompatibility.localCandidate(uri.scheme,uri.authority))return false
         seeks.clear();manuals.offer(ManualMailbox.Request(s.id,uid,uri,atMs,fade));return true
     }
     fun seekLocal(uri:Uri,uid:Long,atMs:Long):Boolean{

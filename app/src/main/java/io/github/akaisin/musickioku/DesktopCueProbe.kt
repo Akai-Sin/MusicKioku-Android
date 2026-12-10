@@ -12,8 +12,7 @@ object DesktopCueProbe {
     private suspend fun read(context:Context,uri:Uri,duration:Long,base:Int,mode:Int):LongArray?{
         val coroutine=currentCoroutineContext()
         coroutine.ensureActive()
-        if(!NativeCore.available||uri.scheme!="content"||uri.authority !in setOf(
-                "media","com.android.providers.media.documents","com.android.externalstorage.documents"))return null
+        if(!NativeCore.available||!SourceCompatibility.localCandidate(uri.scheme,uri.authority))return null
         val afd=context.contentResolver.openAssetFileDescriptor(uri,"r")?:return null
         afd.use{
             val length=it.length

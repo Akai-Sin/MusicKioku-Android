@@ -47,7 +47,7 @@ internal object DesktopAudioTrackOutput {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
-            uri.scheme!="content" || uri.authority !in setOf("media","com.android.providers.media.documents","com.android.externalstorage.documents"))
+            !SourceCompatibility.localCandidate(uri.scheme,uri.authority))
             return PcmOutputPump.Result.SOURCE_ERROR
         if(!running.compareAndSet(false,true))return PcmOutputPump.Result.OUTPUT_ERROR
         var nativeOpen=false
@@ -102,8 +102,7 @@ internal object DesktopAudioTrackOutput {
                 if(desired==attempted)return true
                 if(prepared!=null&&!NativeMixerTransport.clearNext(generation))return false
                 prepared=null;attempted=desired
-                if(desired==null||desired.uri.scheme!="content"||desired.uri.authority !in setOf(
-                        "media","com.android.providers.media.documents","com.android.externalstorage.documents"))return true
+                if(desired==null||!SourceCompatibility.localCandidate(desired.uri.scheme,desired.uri.authority))return true
                 val schedule=desired.cue?.let{
                     CuePlanner.schedule(sourceDuration,NativeMixerTransport.positionMs(),tempo().speed,it)
                 }
@@ -163,8 +162,7 @@ internal object DesktopAudioTrackOutput {
                 return n
             }
             fun manualControl(request:ManualMailbox.Request<Uri>):PcmOutputPump.Control{
-                if(request.source.scheme!="content"||request.source.authority !in setOf(
-                        "media","com.android.providers.media.documents","com.android.externalstorage.documents"))return PcmOutputPump.Control.NONE
+                if(!SourceCompatibility.localCandidate(request.source.scheme,request.source.authority))return PcmOutputPump.Control.NONE
                 val playing=!paused()
                 val packed=try{
                     context.contentResolver.openAssetFileDescriptor(request.source,"r")?.use{

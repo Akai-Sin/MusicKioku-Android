@@ -66,22 +66,26 @@ class AudioOutputMonitor(context:Context){
         override fun onAudioDevicesRemoved(removedDevices:Array<out AudioDeviceInfo>){refresh()}
     }
     init{
-        runCatching{manager.registerAudioDeviceCallback(callback,handler)}
+        runCatching{manager?.registerAudioDeviceCallback(callback,handler)}
         refresh()
     }
     @RequiresApi(34)
     private fun profiles(device:AudioDeviceInfo):List<MixerProfile> =
-        manager.getSupportedMixerAttributes(device).take(128).map{
+        manager?.getSupportedMixerAttributes(device).orEmpty().take(128).map{
             val f=it.format
             MixerProfile(PcmDescriptor(f.sampleRate,f.channelCount,pcmEncoding(f.encoding)),
                 it.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT,f.channelMask)
         }.distinct()
     @RequiresApi(33)
-    private fun anticipated():List<Int> = manager.getAudioDevicesForAttributes(attrs).map{it.id}.distinct()
+    private fun anticipated():List<Int> = manager?.getAudioDevicesForAttributes(attrs).orEmpty().map{it.id}.distinct()
     fun refresh(){
         if(closed)return
         val sdk=Build.VERSION.SDK_INT
-        val devices=runCatching{manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).take(64).map{d->
+        val audioManager=manager ?: run {
+            AudioOutputStatus.publish(OutputSnapshot(sdk=sdk,routeStatus="Android audio service unavailable."))
+            return
+        }
+        val devices=runCatching{audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).take(64).map{d->
             val usb=isUsb(d.type)
             val queried=if(sdk>=34 && usb)runCatching{profiles(d)}else null
             val profiles=queried?.getOrNull().orEmpty()
@@ -100,13 +104,13 @@ class AudioOutputMonitor(context:Context){
         val route=if(sdk>=33)runCatching{anticipated()}.getOrDefault(emptyList())else emptyList()
         val routeStatus=if(sdk<33)"Anticipated route query requires Android 13+." else
             if(route.isEmpty())"Anticipated route not reported." else "Anticipated route not in connected device list."
-        val rate=runCatching{manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()?:0}.getOrDefault(0)
-        val frames=runCatching{manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()?:0}.getOrDefault(0)
+        val rate=runCatching{audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()?:0}.getOrDefault(0)
+        val frames=runCatching{audioManager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)?.toIntOrNull()?:0}.getOrDefault(0)
         AudioOutputStatus.publish(OutputSnapshot(sdk,devices,route,routeStatus,rate,frames))
     }
     fun close(){
         closed=true
-        runCatching{manager.unregisterAudioDeviceCallback(callback)}
+        runCatching{manager?.unregisterAudioDeviceCallback(callback)}
         AudioOutputStatus.publish(OutputSnapshot())
         AudioOutputStatus.sinkInput(null)
     }

@@ -2,12 +2,12 @@ package io.github.akaisin.musickioku
 
 /** Transport only: the Rust mixer produces interleaved float stereo. */
 internal object PcmOutputPump {
-    enum class Result { COMPLETE, CANCELLED, SOURCE_ERROR, OUTPUT_ERROR, STALLED }
+    enum class Result { COMPLETE, CANCELLED, SOURCE_ERROR, OUTPUT_ERROR, DEVICE_LOST, STALLED }
     enum class Control { NONE, RESET, ERROR }
     fun run(read:(FloatArray)->Int,write:(FloatArray,Int,Int)->Int,head:()->Long,
             now:()->Long,wait:()->Unit,cancelled:()->Boolean,
             paused:()->Boolean={false},onPause:(Boolean)->Unit={},onPlayed:(Long)->Unit={},
-            fadeFrames:Int=0,hardPause:()->Boolean={false},onHush:(Boolean)->Boolean={true},control:()->Control={Control.NONE}):Result {
+            fadeFrames:Int=0,hardPause:()->Boolean={false},onHush:(Boolean)->Boolean={true},control:()->Control={Control.NONE},deviceLost:(Int)->Boolean={false}):Result {
         val pcm=FloatArray(4096)
         val mask=0xffffffffL
         var lastHead=head() and mask
@@ -92,7 +92,8 @@ internal object PcmOutputPump {
                 gate(writing=true)?.let{return it}
                 if(reset){reset=false;continue@render}
                 val n=write(pcm,offset,count-offset)
-                if(n<0||n>count-offset||n%2!=0)return Result.OUTPUT_ERROR
+                if(n<0)return if(deviceLost(n))Result.DEVICE_LOST else Result.OUTPUT_ERROR
+                if(n>count-offset||n%2!=0)return Result.OUTPUT_ERROR
                 if(n>0){offset+=n;written+=n/2;progress=now()}
                 updateHead()
                 if(now()-progress>=3000)return Result.STALLED

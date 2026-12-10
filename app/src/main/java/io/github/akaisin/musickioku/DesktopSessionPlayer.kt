@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioFocusRequest
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
@@ -56,6 +58,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private var params=PlaybackParameters.DEFAULT
     private var disposed=false
     private var frozen=false
+    private val recovery=OutputRecovery()
     internal val outputStopped get()=engine.outputStopped
     /** Freeze without losing the queue. The service must wait for worker exit
      * before handing output ownership to another player. Main looper only. */
@@ -67,9 +70,16 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     }
     private val noisy=object:BroadcastReceiver(){
         override fun onReceive(context:Context?,intent:Intent?){
-            if(!disposed&&intent?.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY){
-                pauseFor(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
-                invalidateState()
+            if(!disposed&&!frozen&&intent?.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY){
+                suspendForRouteLoss()
+            }
+        }
+    }
+    private val devices=object:AudioDeviceCallback(){
+        override fun onAudioDevicesRemoved(removedDevices:Array<out AudioDeviceInfo>){
+            val id=active?:return
+            if(!disposed&&!frozen&&OutputRecovery.removed(engine.routeId(id),removedDevices.map{it.id}.toIntArray())){
+                suspendForRouteLoss()
             }
         }
     }
@@ -103,7 +113,19 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
                             val i=queue.items.indexOfFirst{it.uid==r.uid}
                             if(i>=0){queue.select(i);pos=r.atMs;duration=0}
                         }
-                        fail("Rust playback failed")
+                        val failure=engine.failure(s.id)
+                        val cause=when(failure){
+                            PcmOutputPump.Result.DEVICE_LOST->OutputRecovery.Cause.DEVICE_LOST
+                            PcmOutputPump.Result.STALLED->OutputRecovery.Cause.STALLED
+                            else->OutputRecovery.Cause.OTHER
+                        }
+                        if(engine.rejectedSelection(s.id)==null&&s.state==PlaybackCommands.State.ERROR&&
+                            recovery.tryRetry(s.trackUid,pos,duration,cause)){
+                            // The previous worker call already returned and released
+                            // its sink. Reprepare at the last heard position, paused.
+                            wantPlay=false;reason=Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                            dropFocus();stopSource();startSelected()
+                        }else fail("Rust playback failed")
                     }
                     else->Unit
                 }
@@ -117,6 +139,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         val filter=IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if(Build.VERSION.SDK_INT>=33)app.registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED)
         else app.registerReceiver(noisy,filter)
+        runCatching{audio.registerAudioDeviceCallback(devices,handler)}
         handler.post(poll)
     }
     private fun done():ListenableFuture<*> = Futures.immediateVoidFuture()
@@ -151,6 +174,21 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         // Keep audio focus during the ordinary ramp, but never after focus
         // loss/noisy output. The poll releases it once the sink is paused.
         if(immediate||!accepted)dropFocus()
+    }
+    private fun suspendForRouteLoss(){
+        if(frozen||disposed)return
+        val id=active
+        val s=engine.state
+        if(id!=null&&s.id==id){
+            val i=queue.items.indexOfFirst{it.uid==s.trackUid}
+            if(i>=0){queue.select(i);pos=s.positionMs;duration=s.durationMs}
+            if(duration>0)pos=pos.coerceIn(0L,duration-1)
+        }
+        // Stop instead of allowing queued frames to drain into a new route.
+        // A later explicit Play starts a fresh sink, using the same worker.
+        wantPlay=false;reason=Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+        stopSource();dropFocus();prepared=false;status=Player.STATE_IDLE
+        invalidateState()
     }
     private fun clearCue(){
         cueKey=null;cueJob?.cancel();cueJob=null;cueAnalysis=null
@@ -263,12 +301,12 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         return done()
     }
     override fun handleStop():ListenableFuture<*>{
-        stopSource();wantPlay=false;prepared=false;status=Player.STATE_IDLE;error=null
+        stopSource();recovery.reset();wantPlay=false;prepared=false;status=Player.STATE_IDLE;error=null
         dropFocus();return done()
     }
     override fun handleSetMediaItems(mediaItems:MutableList<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<*>{
         val shuffled=queue.shuffled
-        stopSource();queue.set(mediaItems,startIndex)
+        stopSource();recovery.reset();queue.set(mediaItems,startIndex)
         if(shuffled)queue.setShuffle(true,::shuffleOrder)
         pos=startPositionMs.coerceAtLeast(0);duration=0;error=null
         if(queue.current==null){wantPlay=false;prepared=false;dropFocus();status=Player.STATE_IDLE}
@@ -345,6 +383,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     override fun handleRelease():ListenableFuture<*>{
         disposed=true;handler.removeCallbacks(poll);clearCue();cueScope.cancel();dropFocus()
         runCatching{app.unregisterReceiver(noisy)}
+        runCatching{audio.unregisterAudioDeviceCallback(devices)}
         engine.close()
         return done()
     }

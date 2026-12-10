@@ -43,7 +43,7 @@ internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
-        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onManualRejected:(ManualMailbox.Request<Uri>)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onManualRejected:(ManualMailbox.Request<Uri>)->Unit={},onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
@@ -81,6 +81,17 @@ internal object DesktopAudioTrackOutput {
             if(cancelled())return PcmOutputPump.Result.CANCELLED
             var lastVolume=volume().coerceIn(0f,1f)
             track.setVolume(lastVolume)
+            var lastRoutePoll=-250L
+            var reportedRoute:Int?=null
+            fun sampleRoute(){
+                val now=SystemClock.elapsedRealtime()
+                if(now-lastRoutePoll<250L)return
+                lastRoutePoll=now
+                // getRoutedDevice is an actual AudioTrack route, not the
+                // anticipated route or a measurement of DAC format.
+                val id=runCatching{track.routedDevice?.id}.getOrNull()
+                if(id!=null&&id>0&&id!=reportedRoute){reportedRoute=id;onRoute(id)}
+            }
             var isPaused=paused()
             var clock=HandoffClock(trackUid,atMs,duration,(rate*2/1000).coerceAtLeast(2))
             var heard=clock.heard(0)
@@ -230,7 +241,7 @@ internal object DesktopAudioTrackOutput {
                     if(v!=lastVolume){track.setVolume(v);lastVolume=v}
                     track.write(pcm,offset,count,AudioTrack.WRITE_NON_BLOCKING)
                 },
-                {track.playbackHeadPosition.toLong()},SystemClock::elapsedRealtime,{Thread.sleep(5)},cancelled,
+                {sampleRoute();track.playbackHeadPosition.toLong()},SystemClock::elapsedRealtime,{Thread.sleep(5)},cancelled,
                 paused=paused,onPause={p->
                     if(p){if(track.playState==AudioTrack.PLAYSTATE_PLAYING)track.pause()}
                     else track.play()
@@ -247,7 +258,7 @@ internal object DesktopAudioTrackOutput {
                     attempted=null
                     hushed=on
                     NativeMixerTransport.setHush(on)
-                },control=::seekControl)
+                },control=::seekControl,deviceLost={it==AudioTrack.ERROR_DEAD_OBJECT})
         }catch(_:InterruptedException){
             Thread.currentThread().interrupt()
             return PcmOutputPump.Result.CANCELLED

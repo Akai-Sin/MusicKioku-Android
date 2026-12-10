@@ -38,4 +38,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Source compatibility | Shared URI policy and independent native decoder/seek preflight, bounded file region, backend decision tests (CI pending) | Integrate service routing, exclusive ownership and recoverable runtime fallback; device verification |
 
-| PlaybackService backend | Guarded automatic paused local Rust activation with positive probe, worker-exit barrier, paused Media3 fallback (CI pending) | Immediate first-play routing, other buffer modes, shuffle restore across backend, device/route/FGS validation |
+| PlaybackService backend | Guarded automatic paused local Rust activation with positive probe, worker-exit barrier, paused Media3 fallback (CI 48621091591 passed) | Immediate first-play routing, other buffer modes, shuffle restore across backend, device/route/FGS validation |
+
+| Audio route recovery | Worker actual-route sampling, known-route removal/noisy stop, bounded paused retry on dead output or stall (CI pending) | Android device, Bluetooth/USB and FGS verification; immediate first-play native routing |

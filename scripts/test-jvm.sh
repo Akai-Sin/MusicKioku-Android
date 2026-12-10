@@ -65,3 +65,6 @@ java -jar "$work/source-compatibility.jar"
 
 kotlinc "$src/BackendProbeGate.kt" scripts/BackendProbeGateTest.kt -include-runtime -d "$work/backend-probe-gate.jar"
 java -jar "$work/backend-probe-gate.jar"
+
+kotlinc "$src/OutputRecovery.kt" scripts/OutputRecoveryTest.kt -include-runtime -d "$work/output-recovery.jar"
+java -jar "$work/output-recovery.jar"

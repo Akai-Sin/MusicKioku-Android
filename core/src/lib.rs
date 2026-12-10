@@ -66,3 +66,5 @@ mod tests {
         assert_eq!(automix_transition_ms(6000, 1200, Some(120.0)), 6000);
     }
 }
+
+pub mod desktop_mixer;

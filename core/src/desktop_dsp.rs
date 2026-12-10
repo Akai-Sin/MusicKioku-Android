@@ -43,6 +43,7 @@ impl DesktopDsp {
         });
         self.reverb_params.set(amount.clamp(0,100) as u8,reverb::RoomSize::ALL[room.clamp(0,2) as usize]);
     }
+    pub(crate) fn set_normalization_limiter(&self,on:bool){self.limit.store(on,Ordering::Relaxed);}
     pub fn set_spectrum(&mut self,on:bool){
         if on{
             if self.spectrum.is_none(){self.spectrum=Some(spectrum::Spectrum::new(self.rate,2));}

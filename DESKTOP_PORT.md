@@ -32,3 +32,6 @@ The decoder uses the PC's generic Rodio/Symphonia path and original src/audio.rs
 
 ### Spectrum adapter
 The exact original spectrum.rs implementation is unchanged. A foreground Now Playing visualizer requests its 24-band analysis; JNI transports snapshots at up to 20 Hz. It is disabled while paused, hidden or in Hi-Res bypass. It measures decoded PCM, not the DAC. UI placement is provisional until desktop visual parity review.
+
+### Shared PCM mixer migration
+CI 48502735305 passed for the local cue and Spectrum adapters. A portable desktop_mixer.rs now contains the original Ramp and Normalize definitions extracted from src/audio.rs, per-source normalization glide, crossfade, 140 Hz bass split and pause ramp, original Tempo, actual Rodio MixerSource and the existing post-mix desktop DSP. This is a Rust-only engine foundation, with host tests for source overlap, stereo, normalization and stopping; not the active Android player yet. Android output, command/queue lifecycle, accurate song clock, seek-tail, gapless gate, tail drain and device verification are pending. No new user-facing controls or normalization estimates are introduced.

@@ -32,3 +32,6 @@ java -jar "$work/automix.jar"
 
 kotlinc "$src/IntroSilenceDetector.kt" scripts/IntroTest.kt -include-runtime -d "$work/intro.jar"
 java -jar "$work/intro.jar"
+
+kotlinc "$src/CrossfadeMath.kt" "$src/BassSwapMath.kt" scripts/BassSwapTest.kt -include-runtime -d "$work/bass.jar"
+java -jar "$work/bass.jar"

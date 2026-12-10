@@ -24,6 +24,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var equalizer: SessionEqualizer
     private lateinit var dsp: MusicDspProcessor
     private lateinit var analysisTap: MixAnalysisTap
+    private val primaryBass = BassSwapProcessor()
     private var crossfade: LocalCrossfade? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
@@ -62,7 +63,7 @@ class PlaybackService : MediaSessionService() {
                 DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf<AudioProcessor>(dsp))
+                    .setAudioProcessors(arrayOf<AudioProcessor>(dsp,primaryBass))
                     .build()
         }
         val player = ExoPlayer.Builder(this, renderers).build().apply {
@@ -93,7 +94,7 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) { equalizer.refresh(audioSessionId) }
         })
         equalizer.refresh(player.audioSessionId)
-        crossfade = LocalCrossfade(this, player, analysisTap)
+        crossfade = LocalCrossfade(this, player, analysisTap, primaryBass)
         handler.postDelayed(checkpoint, 5000L)
     }
 
@@ -123,10 +124,11 @@ class PlaybackService : MediaSessionService() {
         crossfade = null
         equalizer.close()
         session?.let {
-            it.player.removeListener(listener)
-            save(it.player)
+            val player=it.player
+            player.removeListener(listener)
+            save(player)
             it.release()
-            it.player.release()
+            player.release()
             dsp.close()
             analysisTap.close()
         }

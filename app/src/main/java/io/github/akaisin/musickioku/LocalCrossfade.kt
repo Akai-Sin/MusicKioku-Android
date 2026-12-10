@@ -11,14 +11,18 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.common.audio.AudioProcessor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 class CrossfadeSettings(context: Context) {
     private val prefs=context.applicationContext.getSharedPreferences("crossfade",Context.MODE_PRIVATE)
-    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12),prefs.getBoolean("automix",false),prefs.getBoolean("intro_skip",false))
+    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12),prefs.getBoolean("automix",false),prefs.getBoolean("intro_skip",false),prefs.getBoolean("bass_swap",false))
     fun save(config: CrossfadeConfig) {
-        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).putBoolean("automix",config.automix).putBoolean("intro_skip",config.introSkip).apply()
+        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).putBoolean("automix",config.automix).putBoolean("intro_skip",config.introSkip).putBoolean("bass_swap",config.bassSwap).apply()
     }
 }
 object CrossfadeStatus {
@@ -30,12 +34,14 @@ object CrossfadeStatus {
 /** Experimental local-file overlap. The primary player remains the MediaSession owner.
  * All player operations run on the service's main looper. No stream URLs are resolved. */
 @UnstableApi
-class LocalCrossfade(private val context:Context, private val primary:ExoPlayer, private val analysisTap:MixAnalysisTap) {
+class LocalCrossfade(private val context:Context, private val primary:ExoPlayer, private val analysisTap:MixAnalysisTap, private val primaryBass:BassSwapProcessor) {
     private val handler=Handler(Looper.getMainLooper())
     private val settings=CrossfadeSettings(context)
     private val eq=EqSettings(context)
     private val dsp=DspSettings(context)
     private var shadow:ExoPlayer?=null
+    private var shadowBass:BassSwapProcessor?=null
+    private var bassActive=false
     private var sourceIndex=-1
     private var targetIndex=-1
     private var sourceId=""
@@ -147,7 +153,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
         if(secondary==null){
             if(duration!=C.TIME_UNSET)prepareIntro(cfg,index,id,next,remaining)
             // Plan once near the track end, not on every player poll.
-            val maxFade=if(cfg.automix)9500L else cfg.durationMs
+            val maxFade=if(cfg.automix)maxOf(9500L,cfg.durationMs) else cfg.durationMs
             if(!local(index)||!local(next)||duration==C.TIME_UNSET||
                 !CrossfadeMath.eligible(remaining,duration,maxFade)){
                 CrossfadeStatus.publish("Ready — local consecutive tracks only.");return
@@ -164,10 +170,23 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
             val key=item.localConfiguration?.uri?.let{ProbeKey(index,id,next,it)}
             appliedIntroMs=if(cfg.automix && cfg.introSkip && key!=null && probeKey==key)introMs else 0L
             clearProbe() // do not compete with the shadow decoder
+            if(probeJob?.isCompleted==false){
+                attempted=false
+                return // wait for cancellation to finish before allocating a third decoder
+            }
             if(appliedIntroMs>0L)mixLabel+=" · intro skip ${appliedIntroMs} ms"
             activeConfig=cfg
             baseVolume=primary.volume
-            val s=ExoPlayer.Builder(context).build()
+            val bass=BassSwapProcessor()
+            shadowBass=bass
+            bass.setBassGain(if(cfg.automix&&cfg.bassSwap)0f else 1f)
+            val renderers=object:DefaultRenderersFactory(context){
+                override fun buildAudioSink(context:Context,enableFloatOutput:Boolean,enableAudioTrackPlaybackParams:Boolean):AudioSink =
+                    DefaultAudioSink.Builder(context).setEnableFloatOutput(false)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioProcessors(arrayOf<AudioProcessor>(bass)).build()
+            }
+            val s=ExoPlayer.Builder(context,renderers).build()
             shadow=s
             s.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),false)
@@ -194,13 +213,26 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
                 cancel("Track too short or not ready; normal playback.");return
             }
             startRemaining=remaining
+            bassActive=cfg.automix&&cfg.bassSwap&&primaryBass.supported&&shadowBass?.supported==true
+            if(!bassActive){primaryBass.setBassGain(1f);shadowBass?.setBassGain(1f)}
             secondary.play()
-            CrossfadeStatus.publish("$mixLabel — overlapping local tracks.")
+            CrossfadeStatus.publish("$mixLabel — overlapping local tracks." + if(bassActive)" · 140 Hz bass swap" else if(cfg.automix&&cfg.bassSwap)" · bass bypass" else "")
         }
         if((!secondary.playWhenReady || !secondary.isPlaying) && startRemaining-remaining>300L){
             cancel("Second stream interrupted; normal playback.");return
         }
-        val weights=CrossfadeMath.weights(CrossfadeMath.progress(startRemaining,remaining))
+        val progress=CrossfadeMath.progress(startRemaining,remaining)
+        if(bassActive && (!primaryBass.supported || shadowBass?.supported!=true)){
+            bassActive=false
+            primaryBass.setBassGain(1f);shadowBass?.setBassGain(1f)
+            CrossfadeStatus.publish("$mixLabel — bass bypassed; normal overlap.")
+        }
+        if(bassActive){
+            val bands=BassSwapMath.relativeGains(progress)
+            primaryBass.setBassGain(bands.outgoing)
+            shadowBass?.setBassGain(bands.incoming)
+        }
+        val weights=CrossfadeMath.weights(progress)
         primary.volume=baseVolume*weights.outgoing;lastVolume=primary.volume
         secondary.volume=baseVolume*weights.incoming
         if(remaining<=120L && secondary.isPlaying){
@@ -208,6 +240,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
             handoff=true;handoffAt=SystemClock.elapsedRealtime()
             targetPosition=secondary.currentPosition
             primary.volume=0f;lastVolume=0f
+            primaryBass.setBassGain(1f);shadowBass?.setBassGain(1f)
             secondary.volume=baseVolume
             primary.seekTo(targetIndex,targetPosition)
         }
@@ -216,6 +249,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
     private fun cancel(message:String){
         val previous=shadow
         shadow=null
+        primaryBass.setBassGain(1f);shadowBass?.setBassGain(1f);shadowBass=null;bassActive=false
         if(previous!=null){
             // Silence the shadow before restoring primary gain; no double full-volume frame.
             runCatching{previous.volume=0f;previous.pause()}

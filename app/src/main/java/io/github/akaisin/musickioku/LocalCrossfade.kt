@@ -20,9 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class CrossfadeSettings(context: Context) {
     private val prefs=context.applicationContext.getSharedPreferences("crossfade",Context.MODE_PRIVATE)
-    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12),prefs.getBoolean("automix",false),prefs.getBoolean("intro_skip",false),prefs.getBoolean("bass_swap",false))
+    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12),prefs.getBoolean("automix",false),prefs.getBoolean("intro_skip",false),prefs.getBoolean("bass_swap",false),prefs.getBoolean("beat_align",false))
     fun save(config: CrossfadeConfig) {
-        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).putBoolean("automix",config.automix).putBoolean("intro_skip",config.introSkip).putBoolean("bass_swap",config.bassSwap).apply()
+        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).putBoolean("automix",config.automix).putBoolean("intro_skip",config.introSkip).putBoolean("bass_swap",config.bassSwap).putBoolean("beat_align",config.beatAlign).apply()
     }
 }
 object CrossfadeStatus {
@@ -60,10 +60,14 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
     private var plannedMs=0L
     private var mixLabel=""
     private val probeScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private data class ProbeKey(val sourceIndex:Int,val sourceId:String,val nextIndex:Int,val uri:Uri)
+    private data class ProbeKey(val sourceIndex:Int,val sourceId:String,val nextIndex:Int,val uri:Uri,val sourceUri:Uri,val duration:Long,val intro:Boolean,val beat:Boolean)
     private var probeKey:ProbeKey?=null
     private var probeJob:Job?=null
     private var introMs=0L
+    private var outgoingGrid:BeatGrid?=null
+    private var incomingGrid:BeatGrid?=null
+    private var beatOffset=0L
+    private var handoffCorrected=false
     private var appliedIntroMs=0L
     private val tick=object:Runnable {
         override fun run(){
@@ -105,20 +109,33 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
     }
 
     private fun clearProbe(){
-        probeKey=null;introMs=0L;probeJob?.cancel()
+        probeKey=null;introMs=0L;outgoingGrid=null;incomingGrid=null;probeJob?.cancel()
     }
-    private fun prepareIntro(cfg:CrossfadeConfig,index:Int,id:String,next:Int,remaining:Long){
-        if(!cfg.automix || !cfg.introSkip || !local(index) || !local(next) || remaining !in 1L..22000L){clearProbe();return}
-        val uri=primary.getMediaItemAt(next).localConfiguration?.uri ?: return
-        val key=ProbeKey(index,id,next,uri)
+    private fun makeProbeKey(cfg:CrossfadeConfig,index:Int,id:String,next:Int,duration:Long):ProbeKey? {
+        if(!local(index)||!local(next))return null
+        val uri=primary.getMediaItemAt(next).localConfiguration?.uri ?: return null
+        val src=primary.getMediaItemAt(index).localConfiguration?.uri ?: return null
+        return ProbeKey(index,id,next,uri,src,duration,cfg.introSkip,cfg.beatAlign)
+    }
+    private fun prepareIntro(cfg:CrossfadeConfig,index:Int,id:String,next:Int,remaining:Long,duration:Long){
+        val maxRemaining=if(cfg.beatAlign)35000L else 22000L
+        if(!cfg.automix || (!cfg.introSkip&&!cfg.beatAlign) || remaining !in 1L..maxRemaining){clearProbe();return}
+        val key=makeProbeKey(cfg,index,id,next,duration)?:run{clearProbe();return}
         if(probeKey==key)return
-        if(probeJob?.isCompleted==false)return // at most one decode worker, even during cancellation
-        probeKey=key;introMs=0L
+        if(probeJob?.isCompleted==false){if(probeKey!=key)clearProbe();return}
+        probeKey=key;introMs=0L;outgoingGrid=null;incomingGrid=null
         probeJob=probeScope.launch {
-            val skip=try { withContext(Dispatchers.IO){ IntroProbe.detect(context,uri) } }
-            catch(e:CancellationException){throw e}
-            catch(_:Exception){0L}
-            if(probeKey==key)introMs=skip.coerceIn(0L,IntroSilenceDetector.MAX_SKIP_MS)
+            val result=withContext(Dispatchers.IO){
+                suspend fun <T> safe(block:suspend()->T):T?=try{block()}catch(e:CancellationException){throw e}catch(_:Exception){null}
+                val skip=if(key.intro)safe{IntroProbe.detect(context,key.uri)}?:0L else 0L
+                val outgoing=if(key.beat&&key.duration>=30000L)safe{BeatProbe.detect(context,key.sourceUri,key.duration-19000L)}else null
+                val incoming=if(outgoing!=null)safe{BeatProbe.detect(context,key.uri,skip)}else null
+                Triple(skip,outgoing,incoming)
+            }
+            if(probeKey==key){
+                introMs=result.first.coerceIn(0L,IntroSilenceDetector.MAX_SKIP_MS)
+                outgoingGrid=result.second;incomingGrid=result.third
+            }
         }
     }
 
@@ -140,7 +157,15 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
                 !secondary.playWhenReady || secondary.playbackState==Player.STATE_ENDED || secondary.playerError!=null){
                 cancel("Handoff interrupted; normal playback.");return
             }
-            if(primary.isPlaying) cancel("Transition complete.")
+            if(primary.isPlaying){
+                val drift=secondary.currentPosition-primary.currentPosition
+                if(!handoffCorrected && kotlin.math.abs(drift) in 120L..700L &&
+                    SystemClock.elapsedRealtime()-handoffAt<650L){
+                    handoffCorrected=true
+                    targetPosition=secondary.currentPosition
+                    primary.seekTo(targetIndex,targetPosition)
+                }else cancel("Transition complete.")
+            }
             return
         }
         if(!primary.isPlaying){cancel("Waiting for playback.");return}
@@ -152,7 +177,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
         if(index!=attemptedIndex || id!=attemptedId){attempted=false;attemptedIndex=index;attemptedId=id}
         if(secondary==null){
             if(attempted)return
-            if(duration!=C.TIME_UNSET)prepareIntro(cfg,index,id,next,remaining)
+            if(duration!=C.TIME_UNSET)prepareIntro(cfg,index,id,next,remaining,duration)
             // Plan once near the track end, not on every player poll.
             val maxFade=if(cfg.automix)maxOf(9500L,cfg.durationMs) else cfg.durationMs
             if(!local(index)||!local(next)||duration==C.TIME_UNSET||
@@ -170,8 +195,19 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
             sourceIndex=index;sourceId=id;targetIndex=next
             val item=primary.getMediaItemAt(next)
             targetId=item.mediaId
-            val key=item.localConfiguration?.uri?.let{ProbeKey(index,id,next,it)}
+            val key=makeProbeKey(cfg,index,id,next,duration)
             appliedIntroMs=if(cfg.automix && cfg.introSkip && key!=null && probeKey==key)introMs else 0L
+            beatOffset=0L
+            if(cfg.automix && cfg.beatAlign && key!=null && probeKey==key){
+                val nominal=duration-plannedMs
+                val aligned=BeatGridMath.alignedStart(nominal,appliedIntroMs,outgoingGrid,incomingGrid)
+                val adjusted=duration-aligned
+                if(adjusted in 1000L..12000L){
+                    beatOffset=aligned-nominal
+                    plannedMs=adjusted
+                }
+            }
+            if(beatOffset!=0L)mixLabel+=" · beat cue ${beatOffset} ms"
             clearProbe() // the probe worker has already completed
             if(appliedIntroMs>0L)mixLabel+=" · intro skip ${appliedIntroMs} ms"
             activeConfig=cfg
@@ -236,7 +272,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
         secondary.volume=baseVolume*weights.incoming
         if(remaining<=120L && secondary.isPlaying){
             // Keep secondary audible until primary seeks and becomes ready.
-            handoff=true;handoffAt=SystemClock.elapsedRealtime()
+            handoff=true;handoffCorrected=false;handoffAt=SystemClock.elapsedRealtime()
             targetPosition=secondary.currentPosition
             primary.volume=0f;lastVolume=0f
             primaryBass.setBassGain(1f);shadowBass?.setBassGain(1f)
@@ -255,7 +291,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
             lastVolume?.let{if(kotlin.math.abs(primary.volume-it)<=0.001f)primary.volume=baseVolume}
             runCatching{previous.release()}
         }
-        lastVolume=null;startRemaining=0L;handoff=false;activeConfig=null;plannedMs=0L;mixLabel="";appliedIntroMs=0L
+        lastVolume=null;startRemaining=0L;handoff=false;activeConfig=null;plannedMs=0L;mixLabel="";appliedIntroMs=0L;beatOffset=0L;handoffCorrected=false
         CrossfadeStatus.publish(message)
     }
     fun close(){

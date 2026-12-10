@@ -1,6 +1,6 @@
 # MusicKioku Android — source preview / bản mã nguồn đang phát triển
 
-**Không phải bản Android hoàn chỉnh. Chưa build APK, chưa chạy emulator hoặc điện thoại.**
+**Bản Android đang phát triển, chưa ngang tính năng PC. APK debug đầu tiên đã build và xác minh chữ ký trong [GitHub Actions](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48467767767); chưa kiểm thử trên emulator hoặc điện thoại.**
 
 Định hướng từ Research: Kotlin + Jetpack Compose + AndroidX Media3, kết hợp Rust qua JNI. Giao diện đen, chuyển workspace YouTube/Spotify và thanh phát nhạc phía dưới dựa trên ảnh tham chiếu desktop. Sidebar chỉ dùng với màn hình rộng. Biểu tượng được đồng bộ từ `assets/icon/icon.png` của MusicKioku PC khi nhập repo Android. `reference/` chứa ảnh và thông tin nguồn dùng để đối chiếu.
 
@@ -27,14 +27,14 @@ Thiết lập JDK 17, Gradle 8.9, Android SDK platform 35/build tools tương th
 
 Windows PowerShell: `powershell -ExecutionPolicy RemoteSigned -File .\scripts\build-apk.ps1` (chạy trong thư mục project).
 
-Script chạy unit test Rust, build JNI cho arm64-v8a/armeabi-v7a/x86_64 và yêu cầu Gradle build debug APK, kiểm tra chữ ký APK bằng apksigner. Chỉ nếu build và xác minh thành công sẽ copy ra `MusicKioku.apk`. Chưa chạy PowerShell script trên Windows. Có thể mở project bằng Android Studio và chạy `gradle :app:assembleDebug` để thử Kotlin fallback nếu chưa build JNI. Không có Gradle wrapper trong gói vì môi trường offline không tải được; dependency versions được pin, chưa resolve thử. Không có key release; APK debug chỉ dùng để kiểm thử, chưa phải bản phát hành chính thức.
+Script chạy unit test Rust, build JNI cho arm64-v8a/armeabi-v7a/x86_64 và yêu cầu Gradle build debug APK, kiểm tra chữ ký APK bằng apksigner. Chỉ nếu build và xác minh thành công sẽ copy ra `MusicKioku.apk`. Chưa chạy PowerShell script trên Windows. Có thể mở project bằng Android Studio và chạy `gradle :app:assembleDebug` để thử Kotlin fallback nếu chưa build JNI. Không có Gradle wrapper trong gói vì môi trường offline không tải được; dependency versions được pin; lần CI đầu tiên đã build thành công. Không có key release; APK debug chỉ dùng để kiểm thử, chưa phải bản phát hành chính thức.
 
 ## Kết quả kiểm tra trong môi trường tạo file
 
 - Kotlin/JVM: 4 nhóm assertion parser LRC và 10 assertion bảng màu/local mix pass (`./scripts/test-jvm.sh`); NativeCore compile JVM, tên JNI method xác nhận bằng javap.
 - Manifest và styles XML parse được, shell script qua bash -n.
 - Rà lỗi cú pháp bằng Kotlin compiler không có Android classpath: không thấy lỗi parser được lọc; không phải compile Android thành công.
-- Build script được chạy lại và dừng vì không có Gradle; tải trực tiếp Gradle 8.9 cũng thất bại; SDK, NDK, rustc/cargo cũng thiếu và DNS/network đến các host tải công cụ không khả dụng. Không có thiết bị Android/emulator kết nối. Rust unit test và Android compile chưa chạy.
+- Build script được chạy lại và dừng vì không có Gradle; tải trực tiếp Gradle 8.9 cũng thất bại; SDK, NDK, rustc/cargo cũng thiếu và DNS/network đến các host tải công cụ không khả dụng. Không có thiết bị Android/emulator kết nối. Các giới hạn trên áp dụng môi trường tạo ZIP ban đầu. GitHub Actions sau đó đã chạy 14 kiểm tra Kotlin/JVM, 2 unit test Rust, build APK và xác minh chữ ký v2 thành công.
 
 ## Trước khi nghiệm thu ngang bản PC
 
@@ -47,3 +47,7 @@ Mã nguồn Android phát triển độc lập tại `Akai-Sin/MusicKioku-Androi
 ## Online lyrics
 
 Now Playing includes an explicit LRCLIB lookup. With consent, it sends only track title, artist, album and duration to LRCLIB over HTTPS; no account credentials or local paths. Valid synced lyrics are cached locally. Android build and runtime verification remain required.
+
+## Local playlists and queue
+
+Create/delete named playlists, add library tracks without duplicate IDs, remove playlist entries without deleting audio files, play or shuffle a playlist, play next, append and reorder queued upcoming tracks. Playlist model has 11 new JVM checks; Android UI and persistence still require device testing. CI debug APKs can have different signing keys between runs, so an update may require uninstalling the previous test build (which clears local data).

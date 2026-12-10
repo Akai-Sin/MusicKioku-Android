@@ -3,7 +3,7 @@
 | PC feature | Android source preview | Required before parity |
 |---|---|---|
 | Native home/library/search per provider | Local audio only; workspace selector | Port authenticated YTM and Spotify API/feeds, likes, playlists, uploads, radio, account-scoped state |
-| Player and queue | Media3 service/controller and basic queue | Verify real files, FLAC/Opus/AAC/HLS, route changes, headset, notifications, background lifecycle, process death/resume |
+| Player and queue | Media3 service/controller; local playlist persistence, play next, queue append and reorder (new UI awaiting CI/runtime checks) | Verify real files, FLAC/Opus/AAC/HLS, route changes, headset, notifications, background lifecycle, process death/resume |
 | Song Info | Selected audio format, sample rate/channels when reported, buffered position | PCM bit depth and actual output route, latency, source info, accurate buffer/preload and DSP telemetry |
 | Speed/pitch | Media3 playback parameters with optional Rust pitch calculation | Compare with desktop algorithms and audio quality |
 | Queue mix | Local-only artist, album and library shuffle | Port diversity/interleave and online recommendation pools, all mix modes, refresh |

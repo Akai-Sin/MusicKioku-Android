@@ -48,11 +48,8 @@ jobs:
           cargo install cargo-ndk --locked
       - name: Kotlin JVM checks
         run: |
-          if command -v kotlinc >/dev/null; then
-            bash scripts/test-jvm.sh
-          else
-            echo "::warning::Standalone Kotlin compiler unavailable; Android compilation still runs."
-          fi
+          command -v kotlinc
+          bash scripts/test-jvm.sh
       - name: Build and verify debug APK
         run: bash scripts/build-apk.sh
       - name: Upload test APK

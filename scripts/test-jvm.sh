@@ -8,3 +8,6 @@ kotlinc "$src/Lyrics.kt" scripts/LyricsTest.kt -include-runtime -d "$work/lyrics
 java -jar "$work/lyrics.jar"
 kotlinc "$src/ThemeCatalog.kt" "$src/LocalMix.kt" scripts/PortTest.kt -include-runtime -d "$work/port.jar"
 java -jar "$work/port.jar"
+
+kotlinc "$src/Playlists.kt" scripts/PlaylistTest.kt -include-runtime -d "$work/playlists.jar"
+java -jar "$work/playlists.jar"

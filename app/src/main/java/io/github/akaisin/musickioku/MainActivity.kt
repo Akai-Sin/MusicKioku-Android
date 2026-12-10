@@ -65,6 +65,12 @@ private fun MusicKioku(player: MediaController?, store: Library) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var library by remember { mutableStateOf(store.load()) }
+    var playlists by remember { mutableStateOf(store.loadPlaylists()) }
+    var playlistId by remember { mutableStateOf<String?>(null) }
+    var playlistName by remember { mutableStateOf("") }
+    var createPlaylist by remember { mutableStateOf(false) }
+    var addTrack by remember { mutableStateOf<Song?>(null) }
+    var deletePlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
     var workspace by remember { mutableStateOf("Local") }
     var page by remember { mutableStateOf("Home") }
     var themeId by remember { mutableStateOf(store.themeId()) }
@@ -97,6 +103,18 @@ private fun MusicKioku(player: MediaController?, store: Library) {
     var lookupDuration by remember { mutableLongStateOf(0L) }
     val lyrics = remember(activeId, lyricRevision) { Lyrics.parse(store.lyrics(activeId)) }
     fun persist(value: List<Song>) { library = value; store.save(value) }
+    fun persistPlaylists(value: List<LocalPlaylist>) { playlists = value; store.savePlaylists(value) }
+    fun enqueue(song: Song, next: Boolean) {
+        val p = player ?: return
+        if (p.mediaItemCount == 0) {
+            p.setMediaItem(song.item()); p.prepare(); p.play()
+        } else if (next) {
+            p.addMediaItem((p.currentMediaItemIndex + 1).coerceIn(0, p.mediaItemCount), song.item())
+        } else p.addMediaItem(song.item())
+    }
+    fun queueMatches(p: MediaController): Boolean =
+        p.mediaItemCount == queue.size && p.currentMediaItemIndex == queueIndex &&
+            queue.indices.all { p.getMediaItemAt(it).mediaId == queue[it].uri }
     fun play(songs: List<Song>, index: Int) {
         if (songs.isEmpty() || index !in songs.indices) return
         player?.apply { setMediaItems(songs.map { it.item() }, index, 0L); prepare(); play() }
@@ -171,7 +189,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
     val accent = Color(palette.accentFor(workspace))
     val selected = library.firstOrNull { it.uri == activeId }
     val filtered = library.filter { (page != "Liked songs" || it.liked) && (search.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(search, true)) }
-    val nav = listOf("Home", "Library", "Liked songs", "Up Next", "Now Playing", "Settings")
+    val nav = listOf("Home", "Library", "Liked songs", "Playlists", "Up Next", "Now Playing", "Settings")
     CompositionLocalProvider(LocalPalette provides palette) {
     MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Black, surface = Panel, surfaceVariant = Panel, onSurface = Color.White, onSurfaceVariant = Muted)) {
         Surface(Modifier.fillMaxSize(), color = Black) {
@@ -244,6 +262,47 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                         }
                                     }
                                 }
+                                "Playlists" -> {
+                                    if (workspace != "Local") {
+                                        Heading("Playlists")
+                                        Text("Online playlists are not connected yet.", color=Muted)
+                                    } else {
+                                        val playlist = playlists.firstOrNull { it.id == playlistId }
+                                        if (playlist == null) {
+                                            Heading("Playlists")
+                                            TextButton(onClick={ playlistName=""; createPlaylist=true }) { Text("+ Create playlist") }
+                                            if (playlists.isEmpty()) Text("Create a playlist, then add songs from your library.",color=Muted)
+                                            LazyColumn {
+                                                itemsIndexed(playlists) { _, item ->
+                                                    Row(Modifier.fillMaxWidth().clickable { playlistId=item.id }.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text(item.name,fontWeight=FontWeight.SemiBold)
+                                                            Text("${item.tracks.size} tracks",color=Muted,fontSize=12.sp)
+                                                        }
+                                                        TextButton(onClick={deletePlaylist=item}) { Text("Delete") }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            val byId = remember(library) { library.associateBy { it.uri } }
+                                            val tracks = remember(playlist, byId) { Playlists.resolve(playlist,byId.keys).mapNotNull { byId[it] } }
+                                            TextButton(onClick={playlistId=null}) { Text("‹ All playlists") }
+                                            Heading(playlist.name)
+                                            Row {
+                                                Button(enabled=tracks.isNotEmpty() && player!=null,onClick={play(tracks,0)}) { Text("Play") }
+                                                TextButton(enabled=tracks.isNotEmpty() && player!=null,onClick={play(tracks.shuffled(),0)}) { Text("Shuffle") }
+                                            }
+                                            if (tracks.isEmpty()) Text("No available tracks. Add songs from Library.",color=Muted)
+                                            LazyColumn {
+                                                itemsIndexed(tracks) { index, song ->
+                                                    SongRow(song,song.uri==activeId,{play(tracks,index)},{
+                                                        persistPlaylists(playlists.map { if(it.id==playlist.id) Playlists.remove(it,song.uri) else it })
+                                                    })
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 "Up Next" -> {
                                     Heading("Up Next")
                                     Box {
@@ -272,7 +331,25 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                         }
                                     }
                                     if(queue.isEmpty()) Text("Queue is empty",color=Muted)
-                                    LazyColumn { itemsIndexed(queue){i,s->SongRow(s, i==queueIndex, {player?.seekToDefaultPosition(i);player?.play()}, if(i!=queueIndex) {{player?.removeMediaItem(i)}} else null)} }
+                                    LazyColumn {
+                                        itemsIndexed(queue){ i,s ->
+                                            SongRow(s, i==queueIndex,
+                                                { player?.let { if(queueMatches(it)){ it.seekToDefaultPosition(i);it.play() } } },
+                                                if(i!=queueIndex) {{ player?.let { if(queueMatches(it))it.removeMediaItem(i) } }} else null,
+                                                extra = {
+                                                    if (i > queueIndex) {
+                                                        Column {
+                                                            TextButton(enabled=i>queueIndex+1,onClick={
+                                                                player?.let { if(queueMatches(it) && i>it.currentMediaItemIndex+1) it.moveMediaItem(i,i-1) }
+                                                            },contentPadding=PaddingValues(0.dp),modifier=Modifier.width(36.dp)){Text("↑")}
+                                                            TextButton(enabled=i<queue.lastIndex,onClick={
+                                                                player?.let { if(queueMatches(it) && i<it.mediaItemCount-1) it.moveMediaItem(i,i+1) }
+                                                            },contentPadding=PaddingValues(0.dp),modifier=Modifier.width(36.dp)){Text("↓")}
+                                                        }
+                                                    }
+                                                })
+                                        }
+                                    }
                                 }
                                 else -> {
                                     Heading(if(workspace=="Local") page else "$workspace $page")
@@ -281,8 +358,26 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                     } else {
                                         OutlinedTextField(search,{search=it},placeholder={Text("Search songs, artists, albums")},singleLine=true,modifier=Modifier.fillMaxWidth())
                                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){ TextButton(onClick={audioPicker.launch(arrayOf("audio/*"))}){Text("+ Import audio")};TextButton(onClick={addUrl=true}){Text("+ HTTPS audio")}}
+                                        TextButton(onClick={playlistId=null;page="Playlists"}) { Text("Playlists") }
                                         if(filtered.isEmpty()) Text("No songs. Import audio to begin.",color=Muted)
-                                        LazyColumn { itemsIndexed(filtered){i,s->SongRow(s, s.uri==activeId, {play(filtered,i)}, {persist(library.map{if(it.uri==s.uri)it.copy(liked=!it.liked)else it})}, if(s.liked)"♥" else "♡") } }
+                                        LazyColumn {
+                                            itemsIndexed(filtered, key={_,s->s.uri}) { i,s ->
+                                                SongRow(s, s.uri==activeId, {play(filtered,i)},
+                                                    {persist(library.map{if(it.uri==s.uri)it.copy(liked=!it.liked)else it})},
+                                                    if(s.liked)"♥" else "♡",
+                                                    extra={
+                                                        var expanded by remember { mutableStateOf(false) }
+                                                        Box {
+                                                            TextButton(onClick={expanded=true},contentPadding=PaddingValues(0.dp),modifier=Modifier.width(40.dp)){Text("⋯")}
+                                                            DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) {
+                                                                DropdownMenuItem(text={Text("Play next")},enabled=player!=null,onClick={expanded=false;enqueue(s,true)})
+                                                                DropdownMenuItem(text={Text("Add to queue")},enabled=player!=null,onClick={expanded=false;enqueue(s,false)})
+                                                                DropdownMenuItem(text={Text("Add to playlist")},onClick={expanded=false;addTrack=s})
+                                                            }
+                                                        }
+                                                    })
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -309,6 +404,38 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                 }
             }
         }
+        }
+        if (createPlaylist) AlertDialog(
+            onDismissRequest={createPlaylist=false},title={Text("Create playlist")},
+            text={OutlinedTextField(playlistName,{playlistName=it.take(80)},label={Text("Name")},singleLine=true)},
+            confirmButton={TextButton(enabled=Playlists.validName(playlistName,playlists),onClick={
+                val item=LocalPlaylist(java.util.UUID.randomUUID().toString(),playlistName.trim())
+                persistPlaylists(playlists+item)
+                playlistId=item.id; page="Playlists"; createPlaylist=false
+            }){Text("Create")}},
+            dismissButton={TextButton(onClick={createPlaylist=false}){Text("Cancel")}})
+        addTrack?.let { song ->
+            AlertDialog(onDismissRequest={addTrack=null},title={Text("Add to playlist")},text={
+                if(playlists.isEmpty()) Text("No playlists yet. Create one in Library → Playlists.")
+                else LazyColumn(Modifier.heightIn(max=360.dp)) {
+                    itemsIndexed(playlists){_,item->
+                        TextButton(enabled=song.uri !in item.tracks && item.tracks.size<10000,onClick={
+                            persistPlaylists(playlists.map{if(it.id==item.id)Playlists.add(it,song.uri)else it})
+                            addTrack=null
+                        }){Text(item.name + if(song.uri in item.tracks) " ✓" else "")}
+                    }
+                }
+            },confirmButton={TextButton(onClick={addTrack=null}){Text("Close")}})
+        }
+        deletePlaylist?.let { item ->
+            AlertDialog(onDismissRequest={deletePlaylist=null},title={Text("Delete playlist?")},
+                text={Text("Remove ${item.name}? Audio files and library tracks are not deleted.")},
+                confirmButton={TextButton(onClick={
+                    persistPlaylists(playlists.filterNot{it.id==item.id})
+                    if(playlistId==item.id)playlistId=null
+                    deletePlaylist=null
+                }){Text("Delete")}},
+                dismissButton={TextButton(onClick={deletePlaylist=null}){Text("Cancel")}})
         }
         if (lyricConsent) AlertDialog(
             onDismissRequest = { lyricConsent = false; lookupSong = null },
@@ -345,7 +472,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
 }
 
 @Composable private fun Heading(value:String){Text(value,fontSize=27.sp,fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=12.dp))}
-@Composable private fun SongRow(song:Song,active:Boolean,play:()->Unit,action:(()->Unit)?=null,actionLabel:String="Remove") {
+@Composable private fun SongRow(song:Song,active:Boolean,play:()->Unit,action:(()->Unit)?=null,actionLabel:String="Remove",extra: (@Composable () -> Unit)? = null) {
     val palette=LocalPalette.current
     val Panel=Color(palette.panel)
     val Muted=Color(palette.muted)
@@ -354,6 +481,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
         Box(Modifier.size(48.dp).background(Panel,RoundedCornerShape(palette.radius.dp)),contentAlignment=Alignment.Center){Text(if(active) "▶" else "♫",color=if(active)Green else Muted)}
         Column(Modifier.weight(1f).padding(horizontal=12.dp)){Text(song.title,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis);Text(listOf(song.artist,song.album).filter{it.isNotBlank()}.joinToString(" · "),color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)}
         if(action!=null)TextButton(onClick=action){Text(actionLabel)}
+        extra?.invoke()
     }
 }
 private fun formatTime(ms:Long):String { val s=ms/1000;return "%d:%02d".format(s/60,s%60) }

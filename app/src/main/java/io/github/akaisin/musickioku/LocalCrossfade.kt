@@ -151,6 +151,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
         val remaining=duration-primary.currentPosition
         if(index!=attemptedIndex || id!=attemptedId){attempted=false;attemptedIndex=index;attemptedId=id}
         if(secondary==null){
+            if(attempted)return
             if(duration!=C.TIME_UNSET)prepareIntro(cfg,index,id,next,remaining)
             // Plan once near the track end, not on every player poll.
             val maxFade=if(cfg.automix)maxOf(9500L,cfg.durationMs) else cfg.durationMs
@@ -158,7 +159,9 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
                 !CrossfadeMath.eligible(remaining,duration,maxFade)){
                 CrossfadeStatus.publish("Ready — local consecutive tracks only.");return
             }
-            if(attempted)return
+            // Let an in-flight intro probe finish before allocating the shadow decoder.
+            // Do not cancel/restart the same probe on each tick.
+            if(probeJob?.isCompleted==false)return
             val stats=if(cfg.automix)analysisTap.analysis() else null
             plannedMs=if(cfg.automix && stats!=null)NativeCore.transitionMs(cfg.durationMs.toInt(),stats.fadeMs,stats.bpm).toLong() else cfg.durationMs
             if(!CrossfadeMath.eligible(remaining,duration,plannedMs))return
@@ -169,11 +172,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
             targetId=item.mediaId
             val key=item.localConfiguration?.uri?.let{ProbeKey(index,id,next,it)}
             appliedIntroMs=if(cfg.automix && cfg.introSkip && key!=null && probeKey==key)introMs else 0L
-            clearProbe() // do not compete with the shadow decoder
-            if(probeJob?.isCompleted==false){
-                attempted=false
-                return // wait for cancellation to finish before allocating a third decoder
-            }
+            clearProbe() // the probe worker has already completed
             if(appliedIntroMs>0L)mixLabel+=" · intro skip ${appliedIntroMs} ms"
             activeConfig=cfg
             baseVolume=primary.volume

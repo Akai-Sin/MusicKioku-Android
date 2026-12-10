@@ -1,3 +1,45 @@
-# MusicKioku Android
+# MusicKioku Android — source preview / bản mã nguồn đang phát triển
 
-Independent native Android port of [MusicKioku Desktop](https://github.com/Akai-Sin/MusicKioku). Development in progress; not feature-complete.
+**Không phải bản Android hoàn chỉnh. Chưa build APK, chưa chạy emulator hoặc điện thoại.**
+
+Định hướng từ Research: Kotlin + Jetpack Compose + AndroidX Media3, kết hợp Rust qua JNI. Giao diện đen, chuyển workspace YouTube/Spotify và thanh phát nhạc phía dưới dựa trên ảnh tham chiếu desktop. Sidebar chỉ dùng với màn hình rộng. Biểu tượng được đồng bộ từ `assets/icon/icon.png` của MusicKioku PC khi nhập repo Android. `reference/` chứa ảnh và thông tin nguồn dùng để đối chiếu.
+
+Nguồn desktop: gói YTM RS.zip, snapshot ghi trong ZIP `66bcf848ac3ff9e920714b3420e4ccb6189a7f5c`; README hiện tại của Akai-Sin/MusicKioku đã được đối chiếu qua GitHub chỉ đọc, nhưng không tải được toàn bộ repo mới. Rust BPM/transition helpers và pitch ratio được tách từ desktop; chỉ pitch ratio được nối vào player Android. Lõi API/extension/DSP desktop chưa port. GPL-3.0-only; giữ thông báo nguồn và giấy phép.
+
+## Phạm vi đã viết (chưa kiểm chứng trên Android)
+
+- Import file nhạc qua Storage Access Framework, lưu danh sách URI và quyền đọc, đọc title/artist; nhập URL HTTPS trực tiếp của nội dung được phép truy cập.
+- Library, tìm kiếm cục bộ, liked songs; phát danh sách, seek, shuffle, repeat, previous/next, xem và xóa bài chờ trong queue.
+- PlaybackService và MediaController dựa trên Media3, audio focus, media notification theo MediaSessionService.
+- Import LRC riêng cho từng bài, parse timestamp nhiều thẻ và offset, tô sáng dòng đang phát, nhấn vào dòng để seek.
+- Playback speed/pitch, JNI tùy chọn (Kotlin fallback), Song Info lấy thông tin track từ Media3 và thời điểm buffer.
+- Bảng màu tĩnh từ 30 preset desktop (accent, nền, màu chữ phụ và bán kính): lưu lựa chọn; chưa port shader, font, hiệu ứng động hoặc bố cục riêng của từng theme. Giữ preset gốc trong `reference/theme-presets/`.
+- Local Mix: cùng nghệ sĩ, cùng album + nghệ sĩ, hoặc shuffle thư viện; tránh trùng ID, giữ bài hiện tại và chỉ thay hàng đợi sau bài đang phát. Không phải AI Mix hoặc đề xuất online. Metadata album được lưu khi import mới.
+- YouTube/Spotify có selector UI nhưng **không có kết nối hoặc đăng nhập**. Không có dữ liệu demo giả, không yêu cầu mật khẩu hoặc cookie.
+
+## Build thử nghiệm trên máy có SDK
+
+Thiết lập JDK 17, Gradle 8.9, Android SDK platform 35/build tools tương thích, Android NDK 27.x; cài Rust stable hỗ trợ edition 2024, cargo-ndk (`cargo install cargo-ndk`) và targets `aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`. Đặt `ANDROID_HOME` và `ANDROID_NDK_HOME`. Từ thư mục project chạy trên Linux/macOS hoặc môi trường shell tương thích đã cài đầy đủ SDK:
+
+```sh
+./scripts/build-apk.sh
+```
+
+Windows PowerShell: `powershell -ExecutionPolicy RemoteSigned -File .\scripts\build-apk.ps1` (chạy trong thư mục project).
+
+Script chạy unit test Rust, build JNI cho arm64-v8a/armeabi-v7a/x86_64 và yêu cầu Gradle build debug APK, kiểm tra chữ ký APK bằng apksigner. Chỉ nếu build và xác minh thành công sẽ copy ra `MusicKioku.apk`. Chưa chạy PowerShell script trên Windows. Có thể mở project bằng Android Studio và chạy `gradle :app:assembleDebug` để thử Kotlin fallback nếu chưa build JNI. Không có Gradle wrapper trong gói vì môi trường offline không tải được; dependency versions được pin, chưa resolve thử. Không có key release; APK debug chỉ dùng để kiểm thử, chưa phải bản phát hành chính thức.
+
+## Kết quả kiểm tra trong môi trường tạo file
+
+- Kotlin/JVM: 4 nhóm assertion parser LRC và 10 assertion bảng màu/local mix pass (`./scripts/test-jvm.sh`); NativeCore compile JVM, tên JNI method xác nhận bằng javap.
+- Manifest và styles XML parse được, shell script qua bash -n.
+- Rà lỗi cú pháp bằng Kotlin compiler không có Android classpath: không thấy lỗi parser được lọc; không phải compile Android thành công.
+- Build script được chạy lại và dừng vì không có Gradle; tải trực tiếp Gradle 8.9 cũng thất bại; SDK, NDK, rustc/cargo cũng thiếu và DNS/network đến các host tải công cụ không khả dụng. Không có thiết bị Android/emulator kết nối. Rust unit test và Android compile chưa chạy.
+
+## Trước khi nghiệm thu ngang bản PC
+
+Xem `PARITY.md`. Không phát hành APK chính thức khi chưa hoàn thành các mục này, kiểm thử thiết bị thật và xác minh giấy phép các thành phần bổ sung.
+
+## Repository
+
+Mã nguồn Android phát triển độc lập tại `Akai-Sin/MusicKioku-Android`. Không chỉnh sửa repo PC. GitHub Actions sẽ cung cấp APK debug khi build và xác minh chữ ký thành công.

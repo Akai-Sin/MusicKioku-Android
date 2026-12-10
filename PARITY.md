@@ -1,0 +1,21 @@
+# Desktop parity checklist
+
+| PC feature | Android source preview | Required before parity |
+|---|---|---|
+| Native home/library/search per provider | Local audio only; workspace selector | Port authenticated YTM and Spotify API/feeds, likes, playlists, uploads, radio, account-scoped state |
+| Player and queue | Media3 service/controller and basic queue | Verify real files, FLAC/Opus/AAC/HLS, route changes, headset, notifications, background lifecycle, process death/resume |
+| Song Info | Selected audio format, sample rate/channels when reported, buffered position | PCM bit depth and actual output route, latency, source info, accurate buffer/preload and DSP telemetry |
+| Speed/pitch | Media3 playback parameters with optional Rust pitch calculation | Compare with desktop algorithms and audio quality |
+| Queue mix | Local-only artist, album and library shuffle | Port diversity/interleave and online recommendation pools, all mix modes, refresh |
+| AutoMix/crossfade | Rust BPM/duration math only, not wired into playback | PCM cue analysis, dual-stream transition, actual equal-power and bass crossover, handoff tests |
+| Bit-perfect and DSP | Not implemented; normal Android mixer | Android 14+ supported USB mixer attributes / device route checks; bypass with truthful telemetry, EQ/limiter/reverb/crossfeed |
+| Lossless bridge | Not implemented | Port supported adapters, validated format and lawful download/export, priority and source switching |
+| Adaptive buffer and next-track preload | Media3 normal playback buffer only | Implement bounded preloading/invalidation and source resolver |
+| Lyrics | LRC file import and line sync | Online lyric providers, word timings, translations/romanization and theme matching |
+| Extensions | Not implemented | Review and port desktop runtime, sandbox, permissions, repository integrity, Android browser authentication |
+| Vault | No online credentials stored | Android Keystore-backed session encryption and consent, migration, logout and revocation |
+| Themes/branding | 30 desktop preset static palettes, dark layout based on supplied PC screenshots, desktop icon synchronized from the current PC repository | Verify all current MusicKioku assets, port all theme-specific artwork effects, animation and layouts, responsive desktop-equivalent layouts and accessibility |
+| Listen Together, scrobble, remote, casts, video, SponsorBlock, localization, recognition and other integrations | Not implemented | Audit and port each module, replace Windows-only features with Android equivalents where possible |
+| Desktop hotkeys/tray/Mica/Acrylic/Windows credential manager | Not applicable directly | Map to platform equivalents; document OS constraints |
+
+**Acceptance:** APK must be built and signed (debug for initial test), installed on Android, compared with PC feature by feature, and tested for audio fidelity on supported hardware. Do not represent an unsupported hardware route as bit-perfect. Do not publish an official release before user review.

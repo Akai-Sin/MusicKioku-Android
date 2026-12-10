@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+src=app/src/main/java/io/github/akaisin/musickioku
+kotlinc "$src/Lyrics.kt" scripts/LyricsTest.kt -include-runtime -d "$work/lyrics.jar"
+java -jar "$work/lyrics.jar"
+kotlinc "$src/ThemeCatalog.kt" "$src/LocalMix.kt" scripts/PortTest.kt -include-runtime -d "$work/port.jar"
+java -jar "$work/port.jar"

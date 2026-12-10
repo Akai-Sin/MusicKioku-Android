@@ -1,0 +1,315 @@
+package io.github.akaisin.musickioku
+
+import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.PlaybackException
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val LocalPalette = staticCompositionLocalOf { ThemeCatalog.byId("classic") }
+
+class MainActivity : ComponentActivity() {
+    private var controller by mutableStateOf<MediaController?>(null)
+    private var future: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val store = Library(this)
+        setContent { MusicKioku(controller, store) }
+    }
+    override fun onStart() {
+        super.onStart()
+        val f = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java))).buildAsync()
+        future = f
+        f.addListener({ if (future === f) controller = runCatching { f.get() }.getOrNull() }, ContextCompat.getMainExecutor(this))
+    }
+    override fun onStop() {
+        controller = null
+        future?.let { MediaController.releaseFuture(it) }; future = null
+        super.onStop()
+    }
+}
+
+@Composable
+private fun MusicKioku(player: MediaController?, store: Library) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var library by remember { mutableStateOf(store.load()) }
+    var workspace by remember { mutableStateOf("Local") }
+    var page by remember { mutableStateOf("Home") }
+    var themeId by remember { mutableStateOf(store.themeId()) }
+    var themeMenu by remember { mutableStateOf(false) }
+    var mixMenu by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+    var addUrl by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var url by remember { mutableStateOf("") }
+    var urlTitle by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var activeId by remember { mutableStateOf("") }
+    var title by remember { mutableStateOf("") }
+    var artist by remember { mutableStateOf("") }
+    var playing by remember { mutableStateOf(false) }
+    var pos by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var buffer by remember { mutableLongStateOf(0L) }
+    var streamInfo by remember { mutableStateOf("No audio format reported") }
+    var shuffle by remember { mutableStateOf(false) }
+    var repeat by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
+    var queue by remember { mutableStateOf(emptyList<Song>()) }
+    var queueIndex by remember { mutableIntStateOf(-1) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var semitones by remember { mutableIntStateOf(0) }
+    var lyricRevision by remember { mutableIntStateOf(0) }
+    val lyrics = remember(activeId, lyricRevision) { Lyrics.parse(store.lyrics(activeId)) }
+    fun persist(value: List<Song>) { library = value; store.save(value) }
+    fun play(songs: List<Song>, index: Int) {
+        if (songs.isEmpty() || index !in songs.indices) return
+        player?.apply { setMediaItems(songs.map { it.item() }, index, 0L); prepare(); play() }
+    }
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        scope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri -> runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    Library.readSong(context, uri)
+                }.getOrNull() }
+            }
+            persist((library + imported).distinctBy { it.uri })
+            if (imported.size < uris.size) error = "Some files could not be imported."
+            workspace = "Local"; page = "Library"
+        }
+    }
+    val lyricTarget = remember { mutableStateOf("") }
+    val lyricPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val id = lyricTarget.value
+        if (uri != null && id.isNotBlank()) scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    while (true) {
+                        val count = stream.read(chunk); if (count < 0) break
+                        require(out.size() + count <= 1_048_576) { "LRC is larger than 1 MiB" }
+                        out.write(chunk, 0, count)
+                    }
+                    out.toByteArray().toString(Charsets.UTF_8)
+                } ?: throw java.io.IOException("File unavailable")
+            } }
+            result.onSuccess { store.saveLyrics(id,it); lyricRevision++ }.onFailure { error = it.message ?: "LRC import failed" }
+        }
+    }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onPlayerError(exception: PlaybackException) { error = exception.message ?: "Playback failed" }
+        }
+        player?.addListener(listener)
+        onDispose { player?.removeListener(listener) }
+    }
+    LaunchedEffect(player) {
+        if (player == null) return@LaunchedEffect
+        while (true) {
+            activeId = player.currentMediaItem?.mediaId.orEmpty()
+            title = player.mediaMetadata.title?.toString().orEmpty(); artist = player.mediaMetadata.artist?.toString().orEmpty()
+            playing = player.isPlaying; pos = player.currentPosition.coerceAtLeast(0L)
+            duration = player.duration.takeUnless { it == C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
+            buffer = player.bufferedPosition.coerceAtLeast(0L)
+            shuffle = player.shuffleModeEnabled; repeat = player.repeatMode
+            val format = player.currentTracks.groups.asSequence().filter { it.type == C.TRACK_TYPE_AUDIO }
+                .flatMap { group -> (0 until group.length).asSequence().filter { group.isTrackSelected(it) }.map { group.getTrackFormat(it) } }.firstOrNull()
+            streamInfo = format?.let { f -> listOfNotNull(f.sampleMimeType, f.codecs,
+                f.sampleRate.takeIf { it > 0 }?.let { "${it} Hz" },
+                f.channelCount.takeIf { it > 0 }?.let { "$it channels" }).distinct().joinToString(" · ") } ?: "No audio format reported"
+            queueIndex = if (player.mediaItemCount > 0) player.currentMediaItemIndex else -1
+            speed = player.playbackParameters.speed
+            semitones = kotlin.math.round(12.0 * kotlin.math.log2(player.playbackParameters.pitch.toDouble())).toInt().coerceIn(-12,12)
+            queue = (0 until player.mediaItemCount).map { i -> player.getMediaItemAt(i).let {
+                Song(it.mediaId, it.mediaMetadata.title?.toString().orEmpty(), it.mediaMetadata.artist?.toString().orEmpty(), album = it.mediaMetadata.albumTitle?.toString().orEmpty())
+            } }
+            
+            delay(300)
+        }
+    }
+    val palette = ThemeCatalog.byId(themeId)
+    val Black = Color(palette.background)
+    val Panel = Color(palette.panel)
+    val Muted = Color(palette.muted)
+    val accent = Color(palette.accentFor(workspace))
+    val selected = library.firstOrNull { it.uri == activeId }
+    val filtered = library.filter { (page != "Liked songs" || it.liked) && (search.isBlank() || "${it.title} ${it.artist} ${it.album}".contains(search, true)) }
+    val nav = listOf("Home", "Library", "Liked songs", "Up Next", "Now Playing", "Settings")
+    CompositionLocalProvider(LocalPalette provides palette) {
+    MaterialTheme(colorScheme = darkColorScheme(primary = accent, background = Black, surface = Panel, surfaceVariant = Panel, onSurface = Color.White, onSurfaceVariant = Muted)) {
+        Surface(Modifier.fillMaxSize(), color = Black) {
+            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+            val desktopLayout = maxWidth >= 700.dp
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal=16.dp, vertical=8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("MusicKioku", fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier=Modifier.weight(1f))
+                    TextButton(onClick = { page = "Settings" }) { Text("Settings") }
+                }
+                Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf("YouTube", "Spotify", "Local").forEach { source ->
+                        FilterChip(selected=workspace==source, onClick={workspace=source; page="Home"; search=""}, label={Text(source)})
+                    }
+                }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    val wide = maxWidth >= 700.dp
+                    Row(Modifier.fillMaxSize()) {
+                        if (wide) Column(Modifier.width(190.dp).fillMaxHeight().padding(12.dp)) {
+                            nav.forEach { n -> TextButton(onClick={page=n; search=""}, modifier=Modifier.fillMaxWidth()) { Text(n, color=if(page==n)Color.White else Muted) } }
+                        }
+                        Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 16.dp, vertical=8.dp)) {
+                            when(page) {
+                                "Settings" -> LazyColumn(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                                    item { Heading("Settings") }
+                                    item {
+                                        Text("Appearance", fontWeight=FontWeight.Bold)
+                                        Box {
+                                            OutlinedButton(onClick={themeMenu=true}) { Text(palette.name) }
+                                            DropdownMenu(expanded=themeMenu,onDismissRequest={themeMenu=false},modifier=Modifier.heightIn(max=420.dp)) {
+                                                ThemeCatalog.all.forEach { choice ->
+                                                    DropdownMenuItem(text={Text(choice.name)},onClick={themeId=choice.id;store.saveTheme(choice.id);themeMenu=false})
+                                                }
+                                            }
+                                        }
+                                        Text("Desktop preset palettes only; artwork effects and theme animations are not ported.",color=Muted)
+                                    }
+                                    item { Text("Playback", fontWeight=FontWeight.Bold); Text("Speed  ${"%.2f".format(speed)}×", color=Muted); Slider(value=speed, onValueChange={speed=it; player?.setPlaybackParameters(PlaybackParameters(it, NativeCore.pitchRatio(semitones)))}, valueRange=0.5f..2f) }
+                                    item { Text("Pitch  $semitones semitones", color=Muted); Slider(value=semitones.toFloat(), onValueChange={semitones=it.toInt(); player?.setPlaybackParameters(PlaybackParameters(speed, NativeCore.pitchRatio(semitones)))}, valueRange=-12f..12f, steps=23) }
+                                    item { Text("Audio output", fontWeight=FontWeight.Bold); Text("Media3 / Android system mixer. Bit-perfect output is not implemented or verified.",color=Muted) }
+                                    item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
+                                    item { Text("YouTube, Spotify, extensions, AutoMix, EQ, lossless routing and full desktop theme effects are not available in this source preview.",color=Muted) }
+                                }
+                                "Now Playing" -> {
+                                    Heading("Now Playing")
+                                    Text(title.ifBlank { "No song selected" }, fontSize=22.sp,fontWeight=FontWeight.Bold)
+                                    Text(artist,color=Muted)
+                                    TextButton(onClick={showInfo=true}, enabled=activeId.isNotBlank()){Text("Song Info")}
+                                    Row { TextButton(enabled=activeId.isNotBlank(),onClick={lyricTarget.value=activeId; lyricPicker.launch(arrayOf("*/*"))}){Text("Import LRC")}; TextButton(enabled=selected!=null,onClick={persist(library.map{if(it.uri==activeId)it.copy(liked=!it.liked)else it})}){Text(if(selected?.liked==true)"♥ Liked" else "♡ Like")} }
+                                    val current = Lyrics.active(lyrics,pos)
+                                    if(lyrics.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth().background(Brush.verticalGradient(listOf(Panel,Black)),RoundedCornerShape(16.dp)),contentAlignment=Alignment.Center){Text("♫\nNo synced lyrics",color=Muted)}
+                                    else {
+                                        val listState=rememberLazyListState()
+                                        LaunchedEffect(current){if(current>=0)listState.animateScrollToItem(current)}
+                                        LazyColumn(Modifier.weight(1f), state=listState,verticalArrangement=Arrangement.spacedBy(18.dp)) {
+                                            itemsIndexed(lyrics){i,line->Text(line.text, fontSize=26.sp, fontWeight=FontWeight.Bold,color=if(i==current)Color.White else Muted,modifier=Modifier.clickable{player?.seekTo(line.ms)})}
+                                        }
+                                    }
+                                }
+                                "Up Next" -> {
+                                    Heading("Up Next")
+                                    Box {
+                                        OutlinedButton(onClick={mixMenu=true},enabled=workspace=="Local" && player!=null && queueIndex in queue.indices){Text("Local mix")}
+                                        DropdownMenu(expanded=mixMenu,onDismissRequest={mixMenu=false}) {
+                                            listOf("Artist", "Album", "Shuffle library").forEach { mode ->
+                                                DropdownMenuItem(text={Text(mode)},onClick={
+                                                    mixMenu=false
+                                                    player?.let { p ->
+                                                        // Read the live current item; UI polling may be behind.
+                                                        val now=p.currentMediaItemIndex
+                                                        val seed=library.firstOrNull{it.uri==p.currentMediaItem?.mediaId}
+                                                        if(seed!=null && now in 0 until p.mediaItemCount){
+                                                            val candidates=localMix(library.map{MixTrack(it.uri,it.artist,it.album)},MixTrack(seed.uri,seed.artist,seed.album),mode)
+                                                            val byId=library.associateBy{it.uri}
+                                                            if(candidates.isEmpty()) error="No matching tracks in your local library."
+                                                            else {
+                                                                p.shuffleModeEnabled=false
+                                                                if(now+1<p.mediaItemCount)p.removeMediaItems(now+1,p.mediaItemCount)
+                                                                p.addMediaItems(candidates.mapNotNull{byId[it]?.item()})
+                                                            }
+                                                        }
+                                                    }
+                                                })
+                                            }
+                                        }
+                                    }
+                                    if(queue.isEmpty()) Text("Queue is empty",color=Muted)
+                                    LazyColumn { itemsIndexed(queue){i,s->SongRow(s, i==queueIndex, {player?.seekToDefaultPosition(i);player?.play()}, if(i!=queueIndex) {{player?.removeMediaItem(i)}} else null)} }
+                                }
+                                else -> {
+                                    Heading(if(workspace=="Local") page else "$workspace $page")
+                                    if(workspace!="Local") {
+                                        Text("Online provider is not connected in this preview. No login or streaming requests are made.",color=Muted)
+                                    } else {
+                                        OutlinedTextField(search,{search=it},placeholder={Text("Search songs, artists, albums")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){ TextButton(onClick={audioPicker.launch(arrayOf("audio/*"))}){Text("+ Import audio")};TextButton(onClick={addUrl=true}){Text("+ HTTPS audio")}}
+                                        if(filtered.isEmpty()) Text("No songs. Import audio to begin.",color=Muted)
+                                        LazyColumn { itemsIndexed(filtered){i,s->SongRow(s, s.uri==activeId, {play(filtered,i)}, {persist(library.map{if(it.uri==s.uri)it.copy(liked=!it.liked)else it})}, if(s.liked)"♥" else "♡") } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color=Panel)
+                val progress = if(duration>0)(pos.toFloat()/duration).coerceIn(0f,1f)else 0f
+                Slider(value=progress,onValueChange={if(duration>0)player?.seekTo((duration*it).toLong())},enabled=duration>0,modifier=Modifier.fillMaxWidth().height(25.dp).padding(horizontal=12.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f).clickable{page="Now Playing"}) { Text(title.ifBlank{"No track"},maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold);Text(artist.ifBlank{"${formatTime(pos)} / ${formatTime(duration)}"},color=Muted,maxLines=1) }
+                    TextButton(onClick={player?.seekToPreviousMediaItem()}, enabled=player!=null){Text("|◀")}
+                    Button(onClick={if(player?.isPlaying==true)player.pause()else player?.play()}, enabled=player!=null && queue.isNotEmpty(),contentPadding=PaddingValues(9.dp)){Text(if(playing)"Ⅱ" else "▶")}
+                    TextButton(onClick={player?.seekToNextMediaItem()}, enabled=player!=null){Text("▶|")}
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) {
+                    TextButton(onClick={player?.shuffleModeEnabled = !shuffle}) { Text("Shuffle",color=if(shuffle)accent else Muted) }
+                    TextButton(onClick={player?.repeatMode=(repeat+1)%3}){Text(when(repeat){1->"Repeat 1";2->"Repeat all";else->"Repeat off"})}
+                    TextButton(onClick={page="Up Next"}){Text("Queue")}
+                    if(desktopLayout) Text("${formatTime(buffer)} buffered",modifier=Modifier.align(Alignment.CenterVertically),fontSize=10.sp,color=Muted)
+                }
+                if (!desktopLayout) NavigationBar(containerColor=Panel) {
+                    listOf("Home" to "⌂", "Library" to "▤", "Now Playing" to "♫", "Liked songs" to "♡").forEach { (n, glyph) -> NavigationBarItem(selected=page==n,onClick={page=n;search=""},icon={Text(glyph,fontSize=20.sp)},label={Text(n,fontSize=10.sp)}) }
+                }
+            }
+        }
+        }
+        if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column { Text(title);Text(streamInfo,color=Muted);Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");Text("Decoded media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
+        if(addUrl) AlertDialog(onDismissRequest={addUrl=false},title={Text("Add direct audio URL")},text={Column { OutlinedTextField(url,{url=it},label={Text("HTTPS media URL")});OutlinedTextField(urlTitle,{urlTitle=it},label={Text("Title")});Text("Only direct media URLs you are authorized to access.",color=Muted) }},confirmButton={TextButton(onClick={val u=Uri.parse(url.trim());if(u.scheme=="https" && !u.host.isNullOrBlank() && u.userInfo==null){persist((library+Song(u.toString(),urlTitle.ifBlank{u.lastPathSegment?:"Audio"})).distinctBy{it.uri});url="";urlTitle="";addUrl=false}else error="Enter a valid HTTPS audio URL."}){Text("Add")}},dismissButton={TextButton(onClick={addUrl=false}){Text("Cancel")}})
+        if(error.isNotBlank()) AlertDialog(onDismissRequest={error=""},title={Text("MusicKioku")},text={Text(error)},confirmButton={TextButton(onClick={error=""}){Text("OK")}})
+    }
+    }
+}
+
+@Composable private fun Heading(value:String){Text(value,fontSize=27.sp,fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=12.dp))}
+@Composable private fun SongRow(song:Song,active:Boolean,play:()->Unit,action:(()->Unit)?=null,actionLabel:String="Remove") {
+    val palette=LocalPalette.current
+    val Panel=Color(palette.panel)
+    val Muted=Color(palette.muted)
+    val Green=MaterialTheme.colorScheme.primary
+    Row(Modifier.fillMaxWidth().clickable(onClick=play).padding(vertical=5.dp),verticalAlignment=Alignment.CenterVertically) {
+        Box(Modifier.size(48.dp).background(Panel,RoundedCornerShape(palette.radius.dp)),contentAlignment=Alignment.Center){Text(if(active) "▶" else "♫",color=if(active)Green else Muted)}
+        Column(Modifier.weight(1f).padding(horizontal=12.dp)){Text(song.title,fontWeight=FontWeight.SemiBold,maxLines=1,overflow=TextOverflow.Ellipsis);Text(listOf(song.artist,song.album).filter{it.isNotBlank()}.joinToString(" · "),color=Muted,maxLines=1,overflow=TextOverflow.Ellipsis)}
+        if(action!=null)TextButton(onClick=action){Text(actionLabel)}
+    }
+}
+private fun formatTime(ms:Long):String { val s=ms/1000;return "%d:%02d".format(s/60,s%60) }

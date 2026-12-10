@@ -68,7 +68,7 @@ object BeatGridMath {
 class BeatWindowCollector(sampleRate:Int,private val channels:Int){
     init{require(sampleRate in 8000..192000 && channels in 1..2)}
     private val rate=sampleRate
-    private val framesPerWindow=maxOf(1,rate/40)
+    // Rational boundaries avoid drift at 44.1 kHz (alternating 1102/1103 frames).
     private val data=FloatArray(BeatGridMath.MAX_WINDOWS)
     private var frames=0
     private var energy=0.0
@@ -81,7 +81,7 @@ class BeatWindowCollector(sampleRate:Int,private val channels:Int){
         val a=l/32768.0;val b=r/32768.0
         energy+=if(channels==1)a*a else (a*a+b*b)*.5
         totalFrames++;frames++
-        if(frames==framesPerWindow){
+        if(totalFrames>=((count+1L)*rate)/40L){
             data[count++]=sqrt(energy/frames).toFloat()
             energy=0.0;frames=0
         }

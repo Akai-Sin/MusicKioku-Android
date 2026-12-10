@@ -76,7 +76,7 @@ object BeatProbe {
                     rate=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                     channels=fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                     val encoding=if(fmt.containsKey(MediaFormat.KEY_PCM_ENCODING))fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)else AudioFormat.ENCODING_PCM_16BIT
-                    if(rate !in 8000..192000 || rate%40!=0 || channels !in 1..2 || encoding!=AudioFormat.ENCODING_PCM_16BIT)return null
+                    if(rate !in 8000..192000 || channels !in 1..2 || encoding!=AudioFormat.ENCODING_PCM_16BIT)return null
                     collector=BeatWindowCollector(rate,channels)
                 }else if(out>=0){
                     try{

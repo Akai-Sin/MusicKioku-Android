@@ -23,5 +23,10 @@ fun main(){
     check(collector.values().contentEquals(floatArrayOf(.5f)))
     repeat(80000){collector.push(0,0)}
     check(collector.full && collector.values().size==400 && collector.totalFrames==80000L)
-    println("Beat alignment: 14 checks passed")
+    val cd=BeatWindowCollector(44100,2)
+    repeat(44100){cd.push(16384,16384)}
+    check(cd.values().size==40 && cd.values().all{it==.5f})
+    repeat(44100*9){cd.push(0,0)}
+    check(cd.full && cd.totalFrames==441000L)
+    println("Beat alignment: 16 checks passed")
 }

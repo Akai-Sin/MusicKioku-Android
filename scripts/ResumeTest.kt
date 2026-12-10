@@ -20,5 +20,26 @@ fun main() {
     check(safe.speed==1f && safe.pitch==1f && safe.repeat==2 && safe.shuffle)
     check(ResumeQueue.restore(s.copy(index=99),setOf("a"))==null)
     check(ResumeQueue.restore(s.copy(ids=many),many.toSet())==null)
-    println("Playback resumption: 13 checks passed")
+    val ids=listOf("a","b","a","c","d")
+    val order=listOf(2,4,1,0,3)
+    val shuffled=ResumeQueue.capture(ids,2,1234,1.2f,1f,true,2,order)!!
+    check(shuffled.ids==ids && shuffled.index==2 && shuffled.order==order)
+    check(ResumeQueue.restore(shuffled,ids.toSet())==shuffled)
+    val filtered=ResumeQueue.restore(shuffled,setOf("a","b","c"))!!
+    check(filtered.ids==listOf("a","b","a","c") && filtered.order==listOf(2,1,0,3))
+    check(filtered.index==2 && filtered.positionMs==1234L)
+    val removed=ResumeQueue.restore(shuffled,setOf("b","c","d"))!!
+    check(removed.ids==listOf("b","c","d") && removed.order==listOf(2,0,1))
+    check(removed.index==2 && removed.positionMs==0L)
+    check(ResumeQueue.restore(shuffled.copy(index=3),setOf("a","b"))?.index==0)
+    check(ResumeQueue.capture(ids,2,0,1f,1f,true,0,listOf(0,0,1,2,3))==null)
+    check(ResumeQueue.restore(shuffled.copy(order=listOf(2,4,1,0,99)),ids.toSet())==null)
+    check(ResumeQueue.restore(shuffled.copy(shuffle=false),ids.toSet())==null)
+    val reverse=many.indices.reversed().toList()
+    val large=ResumeQueue.capture(many,1500,42,1f,1f,true,0,reverse)!!
+    check(large.ids.size==1000 && large.ids[large.index]=="1500")
+    check(large.order!!.map { large.ids[it] }==reverse.subList(1249,2249).map { many[it] })
+    check(ResumeQueue.restore(large,many.toSet())==large)
+    check(ResumeQueue.restore(safe,setOf("a"))?.order==null)
+    println("Playback resumption: 27 checks passed (including persistent shuffle)")
 }

@@ -432,7 +432,11 @@ class PlaybackService : MediaSessionService() {
                     player.setMediaItems(items, restored.index, restored.positionMs)
                     val params=activeMode.playback(restored.speed,restored.pitch)
                     player.playbackParameters = PlaybackParameters(params.first,params.second)
-                    player.shuffleModeEnabled = restored.shuffle
+                    // Restore the saved permutation before enabling shuffle.
+                    // Legacy snapshots without a permutation retain old behavior.
+                    if (restored.order != null) {
+                        installShuffle(player, QueueTransfer(items, restored.index, restored.order))
+                    } else player.shuffleModeEnabled = restored.shuffle
                     player.repeatMode = restored.repeat
                     player.playWhenReady = false
                 }
@@ -449,17 +453,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun save(player: Player) {
-        val count = player.mediaItemCount
-        val index = player.currentMediaItemIndex
-        val next = if (index in 0 until count) {
-            val start = (index - ResumeQueue.LIMIT / 4).coerceAtLeast(0)
-                .coerceAtMost((count - ResumeQueue.LIMIT).coerceAtLeast(0))
-            val ids = (start until minOf(start + ResumeQueue.LIMIT, count))
-                .map { player.getMediaItemAt(it).mediaId }
-            ResumeQueue.capture(ids, index - start, player.currentPosition,
+        // Keep the last good checkpoint if a transient timeline is invalid.
+        // Rust exports canonical order; Media3 exports its explicit permutation.
+        val transfer = queueTransfer(player) ?: return
+        val next = if (transfer.items.isEmpty()) null else
+            ResumeQueue.capture(transfer.items.map { it.mediaId }, transfer.index, player.currentPosition,
                 player.playbackParameters.speed, player.playbackParameters.pitch,
-                player.shuffleModeEnabled, player.repeatMode)
-        } else null
+                transfer.order != null, player.repeatMode, transfer.order) ?: return
         if (next != lastState) {
             stateStore.save(next)
             lastState = next

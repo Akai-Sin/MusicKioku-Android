@@ -46,4 +46,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Native startup routing | Startup-only buffer eligibility and per-selection playback latch; no intentional live handoff (CI 48632371170 passed) | Exclusive pre-Play barrier, background/focus/device validation, shuffle order preservation |
 
-| Backend queue transfer | Canonical queue, selected slot and validated shuffle permutation across Rust/Media3 and output changes (CI pending) | Persistent snapshot order, real-device controller and timeline verification |
+| Backend queue transfer | Canonical queue, selected slot and validated shuffle permutation across Rust/Media3 and output changes (CI 48635722959 passed) | Persistent snapshot order, real-device controller and timeline verification |
+
+| Persistent queue | Canonical IDs and validated shuffle permutation in bounded local snapshot, duplicate-slot remapping and missing-file recovery (JVM tests passed; CI pending) | Real-device process death, legacy shuffle permutation unavailable, queue cap 1,000 |

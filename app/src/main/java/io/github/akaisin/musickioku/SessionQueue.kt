@@ -5,11 +5,13 @@ internal class SessionQueue<T> {
     data class Entry<T>(val uid:Long,val item:T)
     private var nextUid=0L
     private val entries=mutableListOf<Entry<T>>()
+    private var original:List<Long>?=null
+    val shuffled get()=original!=null
     var index=-1;private set
     val items:List<Entry<T>> get()=entries.toList()
     val current:Entry<T>? get()=entries.getOrNull(index)
     fun set(items:List<T>,start:Int){
-        entries.clear();entries.addAll(items.map{Entry(++nextUid,it)})
+        original=null;entries.clear();entries.addAll(items.map{Entry(++nextUid,it)})
         index=if(entries.isEmpty())-1 else start.coerceIn(0,entries.lastIndex)
     }
     fun select(i:Int):Boolean{
@@ -35,6 +37,38 @@ internal class SessionQueue<T> {
     private fun restore(uid:Long?,fallback:Int){
         val found=entries.indexOfFirst{it.uid==uid}
         index=if(found>=0)found else if(entries.isEmpty())-1 else fallback.coerceIn(0,entries.lastIndex)
+    }
+    /** PC toggle: current first, shuffle all other songs, restore original order
+     * around current when disabled. Use stable Android UIDs to distinguish duplicates. */
+    fun setShuffle(enabled:Boolean,order:(List<T>)->IntArray?):Boolean{
+        if(enabled==shuffled)return true
+        if(enabled){
+            if(entries.isEmpty())return false
+            val cur=current?:return false
+            val rotated=listOf(cur)+entries.filter{it.uid!=cur.uid}
+            val permutation=order(rotated.map{it.item})?:return false
+            if(permutation.size!=rotated.size||permutation.firstOrNull()!=0||
+                permutation.any{it !in rotated.indices}||permutation.toSet().size!=rotated.size)return false
+            original=entries.map{it.uid}
+            entries.clear();entries.addAll(permutation.map{rotated[it]});index=0
+        }else{
+            val saved=original?:return true
+            val uid=current?.uid
+            val places=saved.withIndex().associate{it.value to it.index}
+            val cur=index
+            val at=places[uid]
+            val anchor=at?:entries.take(cur.coerceAtLeast(0)).asReversed()
+                .firstNotNullOfOrNull{places[it.uid]}
+            val key=entries.withIndex().associate{(i,e)->
+                val old=places[e.uid]
+                val base=old?:anchor?:0
+                val group=if(old!=null)1 else if(at!=null){if(i<cur)0 else 2}else if(anchor!=null)2 else 0
+                e.uid to (base.toLong()*3+group)
+            }
+            entries.sortBy{key.getValue(it.uid)}
+            restore(uid,0);original=null
+        }
+        return true
     }
     /** Android Player repeat constants: OFF=0, ONE=1, ALL=2. */
     fun peekNext(repeat:Int):Entry<T>?{

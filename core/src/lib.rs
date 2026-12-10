@@ -71,3 +71,6 @@ pub mod desktop_mixer;
 
 #[cfg(unix)]
 mod native_output;
+
+pub mod desktop_shuffle;
+mod shuffle_jni;

@@ -203,13 +203,13 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
             Player.COMMAND_SEEK_TO_MEDIA_ITEM,Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
             Player.COMMAND_SEEK_TO_PREVIOUS,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            Player.COMMAND_SET_REPEAT_MODE,Player.COMMAND_GET_VOLUME,Player.COMMAND_SET_VOLUME,
+            Player.COMMAND_SET_REPEAT_MODE,Player.COMMAND_SET_SHUFFLE_MODE,Player.COMMAND_GET_VOLUME,Player.COMMAND_SET_VOLUME,
             Player.COMMAND_SET_SPEED_AND_PITCH
         ).build()
         return State.Builder().setAvailableCommands(available).setPlaylist(items)
             .setCurrentMediaItemIndex(if(queue.index>=0)queue.index else C.INDEX_UNSET)
             .setPlaybackState(if(items.isEmpty())Player.STATE_IDLE else status)
-            .setPlayWhenReady(wantPlay,reason).setRepeatMode(repeat)
+            .setPlayWhenReady(wantPlay,reason).setRepeatMode(repeat).setShuffleModeEnabled(queue.shuffled)
             .setPlayerError(error).setIsLoading(status==Player.STATE_BUFFERING)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build())
@@ -239,7 +239,9 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         dropFocus();return done()
     }
     override fun handleSetMediaItems(mediaItems:MutableList<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<*>{
+        val shuffled=queue.shuffled
         stopSource();queue.set(mediaItems,startIndex)
+        if(shuffled)queue.setShuffle(true,::shuffleOrder)
         pos=startPositionMs.coerceAtLeast(0);duration=0;error=null
         if(queue.current==null){wantPlay=false;prepared=false;dropFocus();status=Player.STATE_IDLE}
         else if(prepared||wantPlay)startSelected()
@@ -263,6 +265,18 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         pos=positionMs.coerceAtLeast(0).let{if(duration>0)it.coerceAtMost((duration-1).coerceAtLeast(0))else it}
         stopSource();error=null
         if(prepared||wantPlay)startSelected() else status=Player.STATE_IDLE
+        return done()
+    }
+    private fun shuffleOrder(items:List<MediaItem>):IntArray?{
+        if(!NativeCore.available||items.size !in 1..20000)return null
+        val artists=items.map{it.mediaMetadata.artist?.toString().orEmpty()}.toTypedArray()
+        val albums=items.map{it.mediaMetadata.albumTitle?.toString().orEmpty()}.toTypedArray()
+        val order=IntArray(items.size)
+        return if(runCatching{NativeShuffle.order(artists,albums,order)}.getOrDefault(false))order else null
+    }
+    override fun handleSetShuffleModeEnabled(shuffleModeEnabled:Boolean):ListenableFuture<*>{
+        queue.setShuffle(shuffleModeEnabled,::shuffleOrder)
+        refreshNext()
         return done()
     }
     override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*>{

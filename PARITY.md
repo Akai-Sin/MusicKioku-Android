@@ -27,3 +27,5 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 | Desktop hotkeys/tray/Mica/Acrylic/Windows credential manager | Not applicable directly | Map to platform equivalents; document OS constraints |
 
 **Acceptance:** APK must be built and signed (debug for initial test), installed on Android, compared with PC feature by feature, and tested for audio fidelity on supported hardware. Do not represent an unsupported hardware route as bit-perfect. Do not publish an official release before user review.
+
+| Shuffle | Original desktop artist/album dithered shuffle extracted; UID-based queue reorder/restore, JNI and MediaSession flag (CI pending) | Provider metadata, explicit filter, smart-shuffle recommendations and device integration |

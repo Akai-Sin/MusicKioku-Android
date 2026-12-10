@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
@@ -48,7 +49,9 @@ class PlaybackService : MediaSessionService() {
     private var switching=false
     private var destroying=false
     private var probeJob:Job?=null
-    private data class RouteKey(val items:List<MediaItem>,val index:Int,val position:Long)
+    private var routeRevision=0L
+    private data class RouteKey(val items:List<MediaItem>,val index:Int,val positionKey:Long,val playing:Boolean,val revision:Long)
+    private var nativeWakeLock:PowerManager.WakeLock?=null
     private val probeGate=BackendProbeGate<RouteKey>()
     private var blockedQueue:List<MediaItem>?=null
     private var frozen:DesktopSessionPlayer?=null
@@ -68,6 +71,7 @@ class PlaybackService : MediaSessionService() {
                 outputMonitor.refresh()
                 usbMixer.reconcile()
                 applyRequestedMode();reconcileBackend()
+                syncNativeWakeLock(renew=true)
             }
             handler.postDelayed(this, 5000L)
         }
@@ -79,7 +83,13 @@ class PlaybackService : MediaSessionService() {
             if(activeMode==OutputMode.HI_RES && player.playbackParameters!=PlaybackParameters.DEFAULT){
                 player.playbackParameters=PlaybackParameters.DEFAULT
             }
-            if(events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)||
+            // Discontinuities and timeline edits invalidate an in-flight probe,
+            // even when the same media item becomes selected again.
+            if(events.contains(Player.EVENT_POSITION_DISCONTINUITY)||events.contains(Player.EVENT_TIMELINE_CHANGED)||
+                events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))routeRevision++
+            syncNativeWakeLock()
+            if(events.contains(Player.EVENT_IS_PLAYING_CHANGED)||events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||
+                events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)||
                 events.contains(Player.EVENT_TIMELINE_CHANGED)||
                 events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||
                 events.contains(Player.EVENT_PLAYER_ERROR)||
@@ -203,11 +213,30 @@ class PlaybackService : MediaSessionService() {
     private fun eligibleMode():Boolean=activeMode==OutputMode.DSP&&activeBuffer==BufferProfile.BALANCED&&
         modeSettings.load()==activeMode&&modeSettings.buffer()==activeBuffer&&!PreloadSettings(this).enabled()
     private fun routeKey(old:ExoPlayer):RouteKey?{
-        if(old.playWhenReady||old.isPlaying||old.shuffleModeEnabled||old.playerError!=null||
+        if(!NativePlaybackLifecycle.canProbe(old.playWhenReady,old.isPlaying,old.currentPosition,old.duration)||
+            old.shuffleModeEnabled||old.playerError!=null||
             !NativeCore.available||!eligibleMode()||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
         val items=playlist(old)
         if(!localQueue(items)||items==blockedQueue||old.currentMediaItemIndex !in items.indices)return null
-        return RouteKey(items,old.currentMediaItemIndex,old.currentPosition.coerceAtLeast(0))
+        return RouteKey(items,old.currentMediaItemIndex,NativePlaybackLifecycle.positionKey(old.playWhenReady,old.currentPosition.coerceAtLeast(0)),old.playWhenReady,routeRevision)
+    }
+    private fun syncNativeWakeLock(renew:Boolean=false){
+        val player=session?.player
+        val keep=NativePlaybackLifecycle.keepCpu(player is DesktopSessionPlayer,player?.playWhenReady==true,
+            player?.playbackState==Player.STATE_READY||player?.playbackState==Player.STATE_BUFFERING,
+            player===frozen||switching,destroying)
+        if(!keep){
+            nativeWakeLock?.let{if(it.isHeld)runCatching{it.release()}}
+            return
+        }
+        // A timed, non-reference-counted partial lock is refreshed by the
+        // existing checkpoint only while native playback is requested.
+        runCatching{
+            val lock=nativeWakeLock?:(getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"MusicKioku:NativePlayback")
+                .apply{setReferenceCounted(false)}.also{nativeWakeLock=it}
+            if(renew||!lock.isHeld)lock.acquire(30000L)
+        }
     }
     private fun cancelProbe(){
         probeJob?.cancel();probeJob=null;probeGate.reset()
@@ -239,51 +268,67 @@ class PlaybackService : MediaSessionService() {
             return
         }
         if(old !is ExoPlayer)return
+        if(probeJob?.isCompleted==true)probeJob=null
         val key=routeKey(old)
         if(key==null){if(probeJob!=null)cancelProbe();return}
         val ticket=probeGate.begin(key)?:return
         probeJob?.cancel()
         probeJob=outputScope.launch{
             val uri=key.items[key.index].localConfiguration?.uri?:return@launch
-            val format=DesktopSourceProbe.inspect(this@PlaybackService,uri,key.position)
+            val probePosition=old.currentPosition.coerceAtLeast(0L)
+            val format=DesktopSourceProbe.inspect(this@PlaybackService,uri,probePosition)
             if(destroying||session?.player!==old||!probeGate.accept(ticket,routeKey(old)))return@launch
             probeJob=null
-            if(SourceCompatibility.choose(NativeCore.available,true,true,format,key.position,false)==
-                SourceCompatibility.Backend.RUST_LOCAL)activateRust(old,key)
+            if(SourceCompatibility.choose(NativeCore.available,true,true,format,old.currentPosition.coerceAtLeast(0),false)==
+                SourceCompatibility.Backend.RUST_LOCAL)activateRust(old,key,format!!)
         }
     }
-    private fun activateRust(old:ExoPlayer,key:RouteKey){
+    private fun activateRust(old:ExoPlayer,key:RouteKey,format:SourceCompatibility.Format){
         val current=session?:return
         if(current.player!==old||routeKey(old)!=key)return
+        val position=old.currentPosition.coerceAtLeast(0)
+        if(position>=format.durationMs)return
         switching=true
         var replacement:DesktopSessionPlayer?=null
         try{
             val next=DesktopSessionPlayer(this)
             replacement=next
-            next.setMediaItems(key.items,key.index,key.position)
+            next.setMediaItems(key.items,key.index,position)
             next.repeatMode=old.repeatMode
             next.playbackParameters=old.playbackParameters
             next.volume=old.volume
-            // Both players remain paused until an explicit Play. Close the
-            // shadow player and release the Exo sink before native preparation.
+            // During a live startup handoff the user already requested Play.
+            // Silence the old player before changing the session; the new one
+            // may start only after the old sink and shadow player are released.
+            // A paused switch must never turn into an automatic Play.
+            if(key.playing)old.pause()
             crossfade?.close();crossfade=null
             preloader?.close();preloader=null
             old.removeListener(listener);detachTelemetry(old)
             try{current.setPlayer(next)}catch(e:Exception){attach(old);throw e}
             replacement=null
-            old.release()
+            val released=runCatching{old.release()}.isSuccess
             next.addListener(listener)
             AudioOutputStatus.sinkInput(null)
             DspStatus.publish("Desktop Rust DSP: waiting for local PCM.")
             EqualizerStatus.publish(EqStatus("Waiting for native PCM."))
             CrossfadeStatus.publish("Desktop Rust mixer.")
             PreloadStatus.publish(PreloadReport("Native next-source preparation."))
+            if(released&&key.playing)next.play()
+            if(!released){
+                // Do not start a second sink if release threw. Fall back only
+                // after freezing the native controller; keep playback paused.
+                blockedQueue=key.items;fallbackReason="Previous output release failed.";frozen=next;next.freezeForHandoff()
+            }
             save(next)
-            OutputModeStatus.publish(OutputModeState(activeMode,activeMode,modeMessage(),activeBuffer,activeBuffer))
+            val message=if(!released)"Previous output release failed; playback stopped."
+                else if(key.playing&&!next.playWhenReady)modeMessage()+" Press Play to resume (audio focus unavailable)."
+                else modeMessage()
+            OutputModeStatus.publish(OutputModeState(activeMode,activeMode,message,activeBuffer,activeBuffer))
         }catch(_:Exception){
             replacement?.let{runCatching{it.release()}}
             blockedQueue=key.items
-        }finally{switching=false}
+        }finally{switching=false;syncNativeWakeLock()}
     }
     private fun fallbackToMedia3(old:DesktopSessionPlayer){
         val current=session?:return
@@ -322,7 +367,7 @@ class PlaybackService : MediaSessionService() {
             OutputModeStatus.publish(OutputModeState(modeSettings.load(),activeMode,
                 "Output handoff failed; playback remains stopped.",modeSettings.buffer(),activeBuffer))
             // Retry only on the normal checkpoint or a user settings change.
-        }finally{switching=false}
+        }finally{switching=false;syncNativeWakeLock()}
     }
 
     override fun onCreate() {
@@ -385,7 +430,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
-        destroying=true;cancelProbe()
+        destroying=true;syncNativeWakeLock();nativeWakeLock=null;cancelProbe()
         handler.removeCallbacksAndMessages(null)
         modeSettings.prefs.unregisterOnSharedPreferenceChangeListener(modeListener)
         crossfade?.close()

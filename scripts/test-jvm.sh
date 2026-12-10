@@ -68,3 +68,6 @@ java -jar "$work/backend-probe-gate.jar"
 
 kotlinc "$src/OutputRecovery.kt" scripts/OutputRecoveryTest.kt -include-runtime -d "$work/output-recovery.jar"
 java -jar "$work/output-recovery.jar"
+
+kotlinc "$src/NativePlaybackLifecycle.kt" scripts/NativePlaybackLifecycleTest.kt -include-runtime -d "$work/native-lifecycle.jar"
+java -jar "$work/native-lifecycle.jar"

@@ -14,6 +14,11 @@ internal object NativeMixerTransport {
     external fun create(rate:Int):Boolean
     external fun startLocal(fd:Int,start:Long,len:Long,atMs:Long):Long
     external fun read(out:FloatArray):Int
+    external fun setTempo(speed:Float,keepPitch:Boolean,semitones:Int):Boolean
+    external fun positionMs():Long
+    external fun configureDsp(enabled:Boolean,gains:FloatArray,noClip:Boolean,limit:Boolean,crossfeed:Int,mono:Boolean,balance:Int,reverb:Int,room:Int):Boolean
+    external fun setSpectrum(on:Boolean):Boolean
+    external fun readSpectrum(out:FloatArray):Boolean
     external fun close()
 }
 
@@ -25,7 +30,8 @@ internal object NativeMixerTransport {
 internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
-        paused:()->Boolean={false},volume:()->Float={1f},onState:(Boolean,Long,Long)->Unit={_,_,_->}):PcmOutputPump.Result {
+        paused:()->Boolean={false},volume:()->Float={1f},
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},onState:(Boolean,Long,Long)->Unit={_,_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
@@ -37,6 +43,8 @@ internal object DesktopAudioTrackOutput {
         try{
             nativeOpen=NativeMixerTransport.create(rate)
             if(!nativeOpen)return PcmOutputPump.Result.SOURCE_ERROR
+            var appliedTempo=tempo()
+            if(!NativeMixerTransport.setTempo(appliedTempo.speed,appliedTempo.keepPitch,appliedTempo.semitones))return PcmOutputPump.Result.SOURCE_ERROR
             val asset=context.contentResolver.openAssetFileDescriptor(uri,"r")?:return PcmOutputPump.Result.SOURCE_ERROR
             val duration=asset.use{
                 if(it.length<=0L||it.startOffset<0L)return PcmOutputPump.Result.SOURCE_ERROR
@@ -60,10 +68,41 @@ internal object DesktopAudioTrackOutput {
             track.setVolume(lastVolume)
             var isPaused=paused()
             var heard=atMs
-            // The current transport runs at 1x. Count heard frames, not bytes
-            // decoded or queued. Subtract the desktop limiter lookahead.
-            val delayFrames=(rate*2/1000).coerceAtLeast(2)
-            return PcmOutputPump.run(NativeMixerTransport::read,
+            val clock=RenderedClock(atMs,(rate*2/1000).coerceAtLeast(2))
+            var appliedEffects:RustEffects?=null
+            var spectrumRequest:SpectrumStatus.Request?=null
+            var spectrumReady=false
+            var lastSpectrumMs=0L
+            val spectrum=FloatArray(24)
+            fun readPcm(pcm:FloatArray):Int{
+                val t=tempo()
+                if(t!=appliedTempo){
+                    if(!NativeMixerTransport.setTempo(t.speed,t.keepPitch,t.semitones))return -1
+                    appliedTempo=t
+                }
+                val config=effects()
+                if(config!=appliedEffects){
+                    val e=config.eq;val d=config.dsp
+                    if(!NativeMixerTransport.configureDsp(e.enabled,EqualizerCurves.normalize(e.gains).toFloatArray(),
+                        e.noClip,d.limiter,d.crossfeed,d.mono,d.balance,d.reverb,d.room))return -1
+                    appliedEffects=config
+                }
+                val request=SpectrumStatus.request()
+                if(request!=spectrumRequest){
+                    spectrumRequest=request
+                    spectrumReady=NativeMixerTransport.setSpectrum(false)&&
+                        (!request.active||NativeMixerTransport.setSpectrum(true))
+                }
+                val n=NativeMixerTransport.read(pcm)
+                if(n>0&&!clock.record(n/2,NativeMixerTransport.positionMs()))return -1
+                val now=SystemClock.elapsedRealtime()
+                if(n>0&&request.active&&spectrumReady&&now-lastSpectrumMs>=50){
+                    lastSpectrumMs=now
+                    if(NativeMixerTransport.readSpectrum(spectrum))SpectrumStatus.publish(request,spectrum)
+                }
+                return n
+            }
+            return PcmOutputPump.run(::readPcm,
                 {pcm,offset,count->
                     val v=volume().coerceIn(0f,1f)
                     if(v!=lastVolume){track.setVolume(v);lastVolume=v}
@@ -75,7 +114,7 @@ internal object DesktopAudioTrackOutput {
                     else track.play()
                     isPaused=p;onState(p,heard,duration)
                 },onPlayed={frames->
-                    heard=(atMs+(frames-delayFrames).coerceAtLeast(0L)*1000L/rate).coerceAtMost(duration)
+                    heard=clock.heard(frames).coerceAtMost(duration)
                     onState(isPaused,heard,duration)
                 })
         }catch(_:InterruptedException){
@@ -91,7 +130,7 @@ internal object DesktopAudioTrackOutput {
                 runCatching{track.flush()}
                 runCatching{track.release()}
             }
-            if(nativeOpen)runCatching{NativeMixerTransport.close()}
+            if(nativeOpen){runCatching{NativeMixerTransport.close()};SpectrumStatus.clear()}
             running.set(false)
         }
     }

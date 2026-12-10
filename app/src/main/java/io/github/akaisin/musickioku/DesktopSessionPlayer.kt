@@ -13,6 +13,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
@@ -43,6 +44,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private var error:PlaybackException?=null
     private var repeat=Player.REPEAT_MODE_OFF
     private var level=1f
+    private var params=PlaybackParameters.DEFAULT
     private var disposed=false
     private val noisy=object:BroadcastReceiver(){
         override fun onReceive(context:Context?,intent:Intent?){
@@ -151,7 +153,8 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
             Player.COMMAND_SEEK_TO_MEDIA_ITEM,Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
             Player.COMMAND_SEEK_TO_PREVIOUS,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            Player.COMMAND_SET_REPEAT_MODE,Player.COMMAND_GET_VOLUME,Player.COMMAND_SET_VOLUME
+            Player.COMMAND_SET_REPEAT_MODE,Player.COMMAND_GET_VOLUME,Player.COMMAND_SET_VOLUME,
+            Player.COMMAND_SET_SPEED_AND_PITCH
         ).build()
         return State.Builder().setAvailableCommands(available).setPlaylist(items)
             .setCurrentMediaItemIndex(if(queue.index>=0)queue.index else C.INDEX_UNSET)
@@ -160,7 +163,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
             .setPlayerError(error).setIsLoading(status==Player.STATE_BUFFERING)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build())
-            .setVolume(level).setContentPositionMs(PositionSupplier{pos})
+            .setVolume(level).setPlaybackParameters(params).setContentPositionMs(PositionSupplier{pos})
             .setContentBufferedPositionMs(PositionSupplier{pos})
             .setTotalBufferedDurationMs(PositionSupplier.ZERO).build()
     }
@@ -214,6 +217,12 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     }
     override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*>{
         repeat=repeatMode;return done()
+    }
+    override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*>{
+        val t=RustTempoRequest.from(playbackParameters.speed,playbackParameters.pitch)
+        params=PlaybackParameters(t.speed,NativeCore.pitchRatio(t.semitones))
+        engine.setTempo(t)
+        return done()
     }
     override fun handleSetVolume(volume:Float):ListenableFuture<*>{
         if(volume.isFinite()){level=volume.coerceIn(0f,1f);engine.setVolume(level)}

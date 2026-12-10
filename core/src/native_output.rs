@@ -1,10 +1,10 @@
 //! Worker-confined JNI transport for the desktop single PCM mixer.
 //! No Android UI or MediaSession takeover yet. No network or path opening.
 use crate::{desktop_mixer::{DesktopMixer,Normalize},desktop::limiter::LOOKAHEAD_MS};
-use jni::{JNIEnv,objects::{JObject,JFloatArray},sys::{jint,jlong,jboolean,JNI_TRUE,JNI_FALSE}};
+use jni::{JNIEnv,objects::{JObject,JFloatArray},sys::{jint,jlong,jboolean,jfloat,JNI_TRUE,JNI_FALSE}};
 use rodio::Source;
 use std::{cell::RefCell,fs::File,io::{self,Read,Seek,SeekFrom},os::{fd::BorrowedFd,unix::fs::FileExt},
-    panic::{catch_unwind,AssertUnwindSafe},sync::{Arc,atomic::{AtomicBool,Ordering}},time::Duration};
+    panic::{catch_unwind,AssertUnwindSafe},sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}},time::Duration};
 
 struct AssetRegion{file:File,start:u64,len:u64,pos:u64,failed:Arc<AtomicBool>}
 impl Read for AssetRegion{
@@ -27,18 +27,27 @@ impl Seek for AssetRegion{
 }
 struct Session{
     mixer:DesktopMixer,rate:u32,started:bool,eof:bool,had_pcm:bool,
-    drain_frames:usize,failed:Arc<AtomicBool>,
+    drain_frames:usize,failed:Arc<AtomicBool>,clock:Option<Arc<AtomicU64>>,
 }
 impl Session{
     fn new(rate:u32)->Option<Self>{
         Some(Self{mixer:DesktopMixer::new(rate)?,rate,started:false,eof:false,had_pcm:false,
-            drain_frames:0,failed:Arc::new(AtomicBool::new(false))})
+            drain_frames:0,failed:Arc::new(AtomicBool::new(false)),clock:None})
     }
     fn start<S:Source+Send+'static>(&mut self,source:S,at:Duration)->bool{
         if self.started{return false;}
-        self.started=self.mixer.start(source,at,0,false,false,Normalize::Off,None).is_some();
+        self.clock=self.mixer.start(source,at,0,false,false,Normalize::Off,None);
+        self.started=self.clock.is_some();
         self.started
     }
+    fn set_tempo(&self,speed:f32,keep_pitch:bool,semitones:i32)->bool{
+        if !speed.is_finite()||!(0.5..=2.0).contains(&speed)||!(-12..=12).contains(&semitones){return false;}
+        self.mixer.speed.set(speed);
+        self.mixer.speed.set_keep_pitch(keep_pitch);
+        self.mixer.speed.set_pitch(semitones);
+        true
+    }
+    fn position_ms(&self)->Option<u64>{self.clock.as_ref().map(|c|c.load(Ordering::Relaxed))}
     fn read(&mut self,out:&mut [f32])->Option<usize>{
         if !self.started||out.is_empty()||out.len()%2!=0||self.failed.load(Ordering::Relaxed){return None;}
         if !self.eof{
@@ -116,6 +125,57 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_re
         })
     })).unwrap_or(-1)
 }
+// All controls run on the same thread as render, never on the UI thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_setTempo(
+    _env:JNIEnv,_obj:JObject,speed:jfloat,keep_pitch:jboolean,semitones:jint)->jboolean{
+    yes(||SESSION.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.set_tempo(speed,keep_pitch!=0,semitones))))
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_positionMs(
+    _env:JNIEnv,_obj:JObject)->jlong{
+    catch_unwind(AssertUnwindSafe(||SESSION.with(|slot|
+        slot.borrow().as_ref().and_then(Session::position_ms).map_or(-1,|ms|ms as i64)
+    ))).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_configureDsp(
+    env:JNIEnv,_obj:JObject,enabled:jboolean,gains:JFloatArray,no_clip:jboolean,limit:jboolean,
+    crossfeed:jint,mono:jboolean,balance:jint,reverb:jint,room:jint)->jboolean{
+    yes(||{
+        if env.get_array_length(&gains).ok()!=Some(10){return false;}
+        let mut bands=[0.0f32;10];
+        if env.get_float_array_region(&gains,0,&mut bands).is_err(){return false;}
+        SESSION.with(|slot|{
+            let slot=slot.borrow();
+            let Some(s)=slot.as_ref()else{return false;};
+            s.mixer.dsp().configure(enabled!=0,&bands,no_clip!=0,limit!=0,crossfeed,mono!=0,balance,reverb,room);
+            true
+        })
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_setSpectrum(
+    _env:JNIEnv,_obj:JObject,on:jboolean)->jboolean{
+    yes(||SESSION.with(|slot|{
+        let mut slot=slot.borrow_mut();
+        let Some(s)=slot.as_mut()else{return false;};
+        s.mixer.dsp_mut().set_spectrum(on!=0);true
+    }))
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_readSpectrum(
+    env:JNIEnv,_obj:JObject,out:JFloatArray)->jboolean{
+    yes(||{
+        if env.get_array_length(&out).ok()!=Some(crate::desktop::spectrum::BARS as i32){return false;}
+        SESSION.with(|slot|{
+            let slot=slot.borrow();
+            let Some(s)=slot.as_ref()else{return false;};
+            env.set_float_array_region(&out,0,&s.mixer.dsp().spectrum_values()).is_ok()
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -131,6 +191,27 @@ mod tests{
         assert!(all[..192].iter().all(|&v|v==0.0));
         assert_eq!(&all[192..],input.as_slice());
         assert_eq!(s.read(&mut out),Some(0));
+    }
+    #[test]fn native_tempo_control_and_song_clock(){
+        let mut s=Session::new(48000).unwrap();
+        assert_eq!(s.position_ms(),None);
+        assert!(!s.set_tempo(f32::NAN,true,0));
+        assert!(!s.set_tempo(2.1,true,0));
+        assert!(!s.set_tempo(1.0,true,13));
+        assert!(s.set_tempo(1.5,true,3));
+        assert_eq!(s.mixer.speed.get(),1.5);
+        assert!(s.mixer.speed.keeps_pitch());
+        assert_eq!(s.mixer.speed.pitch(),crate::desktop::tempo::pitch_ratio(3));
+        assert!(s.start(SamplesBuffer::new(NonZero::new(2).unwrap(),NonZero::new(48000).unwrap(),vec![0.1;96000]),Duration::from_secs(5)));
+        assert_eq!(s.position_ms(),Some(5000));
+        let mut out=[0.0;4096];
+        assert_eq!(s.read(&mut out),Some(out.len()));
+        let before=s.position_ms().unwrap();
+        assert!(before>5000);
+        assert!(s.set_tempo(0.75,false,-2));
+        assert!(!s.mixer.speed.keeps_pitch());
+        assert_eq!(s.read(&mut out),Some(out.len()));
+        assert!(s.position_ms().unwrap()>=before);
     }
     #[test]fn failed_or_unstarted_session_cannot_render(){
         let mut s=Session::new(48000).unwrap();assert_eq!(s.read(&mut [0.0;32]),None);

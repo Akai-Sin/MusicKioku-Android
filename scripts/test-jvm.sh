@@ -47,3 +47,6 @@ java -jar "$work/playback-commands.jar"
 
 kotlinc "$src/SessionQueue.kt" scripts/SessionQueueTest.kt -include-runtime -d "$work/session-queue.jar"
 java -jar "$work/session-queue.jar"
+
+kotlinc "$src/RenderedClock.kt" scripts/RenderedClockTest.kt -include-runtime -d "$work/rendered-clock.jar"
+java -jar "$work/rendered-clock.jar"

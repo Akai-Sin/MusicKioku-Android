@@ -270,6 +270,7 @@ impl DesktopMixer{
         Some(Self{mixer,output,dsp,current:None,outgoing:None,speed:Arc::new(Speed::default())})
     }
     pub fn dsp(&self)->&DesktopDsp{&self.dsp}
+    pub(crate) fn dsp_mut(&mut self)->&mut DesktopDsp{&mut self.dsp}
     /// Install a source already positioned at its start cue. Its song clock
     /// is the desktop Tempo clock. Control and pull are serialized by &mut self.
     pub fn start<S:Source+Send+'static>(&mut self,source:S,at:Duration,

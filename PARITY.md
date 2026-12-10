@@ -48,4 +48,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Backend queue transfer | Canonical queue, selected slot and validated shuffle permutation across Rust/Media3 and output changes (CI 48635722959 passed) | Persistent snapshot order, real-device controller and timeline verification |
 
-| Persistent queue | Canonical IDs and validated shuffle permutation in bounded local snapshot, duplicate-slot remapping and missing-file recovery (JVM tests passed; CI pending) | Real-device process death, legacy shuffle permutation unavailable, queue cap 1,000 |
+| Persistent queue | Canonical IDs and validated shuffle permutation in bounded local snapshot, duplicate-slot remapping and missing-file recovery (CI 48639000409 passed) | Real-device process death, legacy shuffle permutation unavailable, queue cap 1,000 |
+
+| Raw PCM bypass | Internal checked native decoder transport, unchanged decoded stereo float samples, native sample rate and exact USB float profile policy (CI pending) | Raw AudioTrack lifecycle, integer precision, profile ownership, actual device bit-perfect verification and service selection |

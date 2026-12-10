@@ -71,3 +71,6 @@ java -jar "$work/output-recovery.jar"
 
 kotlinc "$src/NativePlaybackLifecycle.kt" scripts/NativePlaybackLifecycleTest.kt -include-runtime -d "$work/native-lifecycle.jar"
 java -jar "$work/native-lifecycle.jar"
+
+kotlinc "$src/AudioOutputMath.kt" "$src/RawPcmPolicy.kt" scripts/RawPcmPolicyTest.kt -include-runtime -d "$work/raw-pcm-policy.jar"
+java -jar "$work/raw-pcm-policy.jar"

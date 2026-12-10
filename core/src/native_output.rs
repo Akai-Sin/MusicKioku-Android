@@ -171,7 +171,50 @@ impl Session{
         Some(n*2)
     }
 }
-thread_local!{static SESSION:RefCell<Option<Session>>=const{RefCell::new(None)};}
+// Raw decoder transport for the PC-style no-processing path. Unlike the DSP
+// session this does not pass through Tempo, Rodio's format-converting mixer,
+// Meter, EQ, reverb, stereo or limiter. Only decoded float stereo is supported.
+// Android hardware bit-perfect output is a separate, unverified property.
+struct RawSession{
+    source:Box<dyn Source+Send>,rate:u32,at:Duration,duration:Duration,
+    frames:u64,eof:bool,failed:Arc<AtomicBool>,
+}
+impl RawSession{
+    fn new<S:Source+Send+'static>(source:S,at:Duration,duration:Duration,failed:Arc<AtomicBool>)->Option<Self>{
+        let rate=source.sample_rate().get();
+        if source.channels().get()!=2||!(8000..=192000).contains(&rate)||at>=duration||
+            failed.load(Ordering::Relaxed){return None;}
+        Some(Self{source:Box::new(source),rate,at,duration,frames:0,eof:false,failed})
+    }
+    fn format_matches(&self)->bool{
+        self.source.channels().get()==2&&self.source.sample_rate().get()==self.rate
+    }
+    fn read(&mut self,out:&mut [f32])->Option<usize>{
+        if out.is_empty()||out.len()%2!=0||self.failed.load(Ordering::Relaxed){return None;}
+        if self.eof{return Some(0);}
+        let mut count=0;
+        for pair in out.chunks_exact_mut(2){
+            if !self.format_matches(){return None;}
+            let Some(left)=self.source.next()else{self.eof=true;break;};
+            if !self.format_matches(){return None;}
+            let right=self.source.next()?;
+            if !self.format_matches()||!left.is_finite()||!right.is_finite(){return None;}
+            // No scaling, clamping, dither, latency padding or channel conversion.
+            pair.copy_from_slice(&[left,right]);count+=2;
+        }
+        if self.failed.load(Ordering::Relaxed){return None;}
+        self.frames+=count as u64/2;
+        Some(count)
+    }
+    fn position_ms(&self)->u64{
+        (self.at.as_millis() as u64+self.frames.saturating_mul(1000)/self.rate as u64)
+            .min(self.duration.as_millis() as u64)
+    }
+}
+thread_local!{
+    static SESSION:RefCell<Option<Session>>=const{RefCell::new(None)};
+    static RAW_SESSION:RefCell<Option<RawSession>>=const{RefCell::new(None)};
+}
 fn yes(f:impl FnOnce()->bool)->jboolean{
     if catch_unwind(AssertUnwindSafe(f)).unwrap_or(false){JNI_TRUE}else{JNI_FALSE}
 }
@@ -179,7 +222,7 @@ fn yes(f:impl FnOnce()->bool)->jboolean{
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_create(_env:JNIEnv,_obj:JObject,rate:jint)->jboolean{
     yes(||SESSION.with(|slot|{
         let mut slot=slot.borrow_mut();
-        if slot.is_some(){return false;}
+        if slot.is_some()||RAW_SESSION.with(|raw|raw.borrow().is_some()){return false;}
         *slot=Session::new(rate as u32);slot.is_some()
     }))
 }
@@ -235,6 +278,55 @@ fn open_local(fd:jint,start:jlong,len:jlong,at_ms:jlong,failed:Arc<AtomicBool>)
     if !at.is_zero(){decoder.try_seek(at).ok()?;}
     if failed.load(Ordering::Relaxed){return None;}
     Some((decoder,at,duration))
+}
+// Same checked descriptor opener as the normal transport. The owner must
+// query sampleRate and configure a matching sink before calling read.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRawTransport_openLocal(
+    _env:JNIEnv,_obj:JObject,fd:jint,start:jlong,len:jlong,at_ms:jlong)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        if SESSION.with(|s|s.borrow().is_some()){return -1;}
+        RAW_SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            if slot.is_some(){return -1;}
+            let failed=Arc::new(AtomicBool::new(false));
+            let Some((decoder,at,duration))=open_local(fd,start,len,at_ms,failed.clone())else{return -1;};
+            let Some(raw)=RawSession::new(decoder,at,duration,failed)else{return -1;};
+            *slot=Some(raw);duration.as_millis() as i64
+        })
+    })).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRawTransport_sampleRate(
+    _env:JNIEnv,_obj:JObject)->jint{
+    catch_unwind(AssertUnwindSafe(||RAW_SESSION.with(|s|
+        s.borrow().as_ref().map_or(-1,|r|r.rate as i32)))).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRawTransport_positionMs(
+    _env:JNIEnv,_obj:JObject)->jlong{
+    catch_unwind(AssertUnwindSafe(||RAW_SESSION.with(|s|
+        s.borrow().as_ref().map_or(-1,|r|r.position_ms() as i64)))).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRawTransport_read(
+    env:JNIEnv,_obj:JObject,out:JFloatArray)->jint{
+    catch_unwind(AssertUnwindSafe(||{
+        let Ok(count)=env.get_array_length(&out)else{return -1;};
+        if count<=0||count>4096||count%2!=0{return -1;}
+        let mut pcm=[0.0f32;4096];
+        RAW_SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            let Some(raw)=slot.as_mut()else{return -1;};
+            let Some(n)=raw.read(&mut pcm[..count as usize])else{return -1;};
+            if n>0&&env.set_float_array_region(&out,0,&pcm[..n]).is_err(){return -1;}
+            n as i32
+        })
+    })).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRawTransport_close(_env:JNIEnv,_obj:JObject){
+    let _=catch_unwind(AssertUnwindSafe(||RAW_SESSION.with(|s|{s.borrow_mut().take();})));
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_prepareNextLocal(
@@ -373,6 +465,33 @@ mod tests{
     use super::*;
     use rodio::buffer::SamplesBuffer;
     use std::num::NonZero;
+    #[test]fn raw_decoder_preserves_float_bits_and_has_no_limiter_delay(){
+        let samples=vec![0.25,-0.0,-0.5,0.125,0.9999999,-1.0];
+        let src=SamplesBuffer::new(NonZero::new(2).unwrap(),NonZero::new(44100).unwrap(),samples.clone());
+        let mut raw=RawSession::new(src,Duration::ZERO,Duration::from_secs(1),Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(raw.rate,44100);
+        let mut out=[42.0;4];
+        assert_eq!(raw.read(&mut out),Some(4));
+        for (a,b) in out.iter().zip(&samples[..4]){assert_eq!(a.to_bits(),b.to_bits());}
+        assert_eq!(raw.read(&mut out),Some(2));
+        for (a,b) in out[..2].iter().zip(&samples[4..]){assert_eq!(a.to_bits(),b.to_bits());}
+        assert_eq!(raw.read(&mut out),Some(0));
+        assert_eq!(raw.frames,3);
+    }
+    #[test]fn raw_decoder_format_validation_and_clock(){
+        let flag=Arc::new(AtomicBool::new(false));
+        let mono=SamplesBuffer::new(NonZero::new(1).unwrap(),NonZero::new(48000).unwrap(),vec![0.1;48]);
+        assert!(RawSession::new(mono,Duration::ZERO,Duration::from_secs(1),flag.clone()).is_none());
+        let high=SamplesBuffer::new(NonZero::new(2).unwrap(),NonZero::new(384000).unwrap(),vec![0.1;48]);
+        assert!(RawSession::new(high,Duration::ZERO,Duration::from_secs(1),flag.clone()).is_none());
+        let mut raw=RawSession::new(source(vec![0.125;960]),Duration::from_millis(200),
+            Duration::from_secs(1),flag.clone()).unwrap();
+        assert_eq!(raw.read(&mut [0.0;3]),None);
+        assert_eq!(raw.read(&mut [0.0;960]),Some(960));
+        assert_eq!(raw.position_ms(),210);
+        flag.store(true,Ordering::Relaxed);
+        assert_eq!(raw.read(&mut [0.0;2]),None);
+    }
     #[test]fn short_track_drains_original_limiter_once(){
         let mut s=Session::new(48000).unwrap();
         let input=vec![0.25,-0.5,0.125,-0.25];

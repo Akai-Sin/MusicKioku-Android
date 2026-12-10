@@ -266,7 +266,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                     item { CrossfadeControls() }
                                     item { Text("Audio output", fontWeight=FontWeight.Bold); Text("Media3 / Android system mixer. Bit-perfect output is not implemented or verified.",color=Muted) }
                                     item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
-                                    item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions, AutoMix and lossless routing are not yet available.",color=Muted) }
+                                    item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions and lossless routing are not yet available. Local AutoMix is experimental.",color=Muted) }
                                 }
                                 "Now Playing" -> {
                                     Heading("Now Playing")

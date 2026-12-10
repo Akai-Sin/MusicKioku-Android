@@ -26,3 +26,6 @@ java -jar "$work/lookahead.jar"
 
 kotlinc "$src/CrossfadeMath.kt" scripts/CrossfadeTest.kt -include-runtime -d "$work/crossfade.jar"
 java -jar "$work/crossfade.jar"
+
+kotlinc "$src/AutoMixAnalysis.kt" scripts/AutoMixTest.kt -include-runtime -d "$work/automix.jar"
+java -jar "$work/automix.jar"

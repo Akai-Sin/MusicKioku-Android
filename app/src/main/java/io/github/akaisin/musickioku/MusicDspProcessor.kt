@@ -28,7 +28,7 @@ class DspSettings(context: Context) {
 
 /** Media3 PCM16 stereo processing; unsupported channel layouts are passed through. */
 @UnstableApi
-class MusicDspProcessor(context: Context): BaseAudioProcessor() {
+class MusicDspProcessor(context: Context, private val analysisTap:MixAnalysisTap): BaseAudioProcessor() {
     private val store=DspSettings(context)
     private val config=AtomicReference(store.load())
     private val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_ -> config.set(store.load()) }
@@ -45,6 +45,7 @@ class MusicDspProcessor(context: Context): BaseAudioProcessor() {
         stereo=inputAudioFormat.encoding==C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount==2
         engine=StereoDsp(inputAudioFormat.sampleRate.coerceAtLeast(1))
         lookahead=LookaheadDsp(inputAudioFormat.sampleRate)
+        analysisTap.flush(inputAudioFormat.sampleRate)
         DspStatus.publish(if(stereo) "Stereo PCM16 pipeline ready." else "DSP bypassed: unsupported PCM format.")
     }
     private fun drain(out: ByteBuffer) {
@@ -55,6 +56,7 @@ class MusicDspProcessor(context: Context): BaseAudioProcessor() {
         lookahead.reset()
     }
     override fun queueInput(inputBuffer: ByteBuffer) {
+        if(stereo)analysisTap.observe(inputBuffer)
         val size=inputBuffer.remaining()
         val settings=config.get()
         val out=replaceOutputBuffer(size+lookahead.pendingFrames*4).order(ByteOrder.nativeOrder())
@@ -93,6 +95,7 @@ class MusicDspProcessor(context: Context): BaseAudioProcessor() {
     }
     override fun onReset() {
         stereo=false
+        analysisTap.invalidate()
         engine.reset()
         lookahead.reset()
         DspStatus.publish("Waiting for decoded PCM.")

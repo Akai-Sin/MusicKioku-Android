@@ -14,9 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class CrossfadeSettings(context: Context) {
     private val prefs=context.applicationContext.getSharedPreferences("crossfade",Context.MODE_PRIVATE)
-    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12))
+    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12),prefs.getBoolean("automix",false))
     fun save(config: CrossfadeConfig) {
-        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).apply()
+        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).putBoolean("automix",config.automix).apply()
     }
 }
 object CrossfadeStatus {
@@ -28,7 +28,7 @@ object CrossfadeStatus {
 /** Experimental local-file overlap. The primary player remains the MediaSession owner.
  * All player operations run on the service's main looper. No stream URLs are resolved. */
 @UnstableApi
-class LocalCrossfade(private val context:Context, private val primary:ExoPlayer) {
+class LocalCrossfade(private val context:Context, private val primary:ExoPlayer, private val analysisTap:MixAnalysisTap) {
     private val handler=Handler(Looper.getMainLooper())
     private val settings=CrossfadeSettings(context)
     private val eq=EqSettings(context)
@@ -49,6 +49,8 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer)
     private var attemptedId=""
     private var closed=false
     private var activeConfig:CrossfadeConfig?=null
+    private var plannedMs=0L
+    private var mixLabel=""
     private val tick=object:Runnable {
         override fun run(){
             if(closed)return
@@ -115,12 +117,18 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer)
         val remaining=duration-primary.currentPosition
         if(index!=attemptedIndex || id!=attemptedId){attempted=false;attemptedIndex=index;attemptedId=id}
         if(secondary==null){
+            // Plan once near the track end, not on every player poll.
+            val maxFade=if(cfg.automix)9500L else cfg.durationMs
             if(!local(index)||!local(next)||duration==C.TIME_UNSET||
-                !CrossfadeMath.eligible(remaining,duration,cfg.durationMs)){
+                !CrossfadeMath.eligible(remaining,duration,maxFade)){
                 CrossfadeStatus.publish("Ready — local consecutive tracks only.");return
             }
             if(attempted)return
+            val stats=if(cfg.automix)analysisTap.analysis() else null
+            plannedMs=if(cfg.automix && stats!=null)NativeCore.transitionMs(cfg.durationMs.toInt(),stats.fadeMs,stats.bpm).toLong() else cfg.durationMs
+            if(!CrossfadeMath.eligible(remaining,duration,plannedMs))return
             attempted=true
+            mixLabel=if(cfg.automix) "AutoMix: ${stats?.bpm?.let{"${it.toInt()} BPM"} ?: "BPM unknown"}, ${plannedMs/1000f}s" else "Crossfade: ${plannedMs/1000f}s"
             sourceIndex=index;sourceId=id;targetIndex=next
             val item=primary.getMediaItemAt(next)
             targetId=item.mediaId
@@ -134,7 +142,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer)
             s.volume=0f
             s.setMediaItem(item)
             s.prepare()
-            CrossfadeStatus.publish("Preparing next local track.")
+            CrossfadeStatus.publish("$mixLabel — preparing next local track.")
             return
         }
         if(index!=sourceIndex || id!=sourceId || next!=targetIndex || !local(next) ||
@@ -147,14 +155,14 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer)
             return
         }
         if(startRemaining==0L) {
-            if(remaining>cfg.durationMs)return
+            if(remaining>plannedMs)return
             // A short track or late preparation must not start an unstable overlap.
             if(remaining<500L || secondary.duration==C.TIME_UNSET || secondary.duration<remaining+2000L){
                 cancel("Track too short or not ready; normal playback.");return
             }
             startRemaining=remaining
             secondary.play()
-            CrossfadeStatus.publish("Crossfading local tracks.")
+            CrossfadeStatus.publish("$mixLabel — overlapping local tracks.")
         }
         if(!secondary.isPlaying && startRemaining-remaining>300L){
             cancel("Second stream interrupted; normal playback.");return
@@ -180,7 +188,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer)
             lastVolume?.let{if(kotlin.math.abs(primary.volume-it)<=0.001f)primary.volume=baseVolume}
             runCatching{previous.volume=0f;previous.release()}
         }
-        lastVolume=null;startRemaining=0L;handoff=false;activeConfig=null
+        lastVolume=null;startRemaining=0L;handoff=false;activeConfig=null;plannedMs=0L;mixLabel=""
         CrossfadeStatus.publish(message)
     }
     fun close(){

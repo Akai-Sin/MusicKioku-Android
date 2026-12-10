@@ -23,6 +23,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var stateStore: PlaybackStateStore
     private lateinit var equalizer: SessionEqualizer
     private lateinit var dsp: MusicDspProcessor
+    private lateinit var analysisTap: MixAnalysisTap
     private var crossfade: LocalCrossfade? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
@@ -38,6 +39,7 @@ class PlaybackService : MediaSessionService() {
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
+            if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || events.contains(Player.EVENT_POSITION_DISCONTINUITY)) analysisTap.invalidate()
             if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                 events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
                 events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
@@ -52,7 +54,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
         equalizer = SessionEqualizer(this)
-        dsp = MusicDspProcessor(this)
+        analysisTap = MixAnalysisTap(this)
+        dsp = MusicDspProcessor(this,analysisTap)
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): AudioSink =
@@ -90,7 +93,7 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) { equalizer.refresh(audioSessionId) }
         })
         equalizer.refresh(player.audioSessionId)
-        crossfade = LocalCrossfade(this, player)
+        crossfade = LocalCrossfade(this, player, analysisTap)
         handler.postDelayed(checkpoint, 5000L)
     }
 
@@ -125,6 +128,7 @@ class PlaybackService : MediaSessionService() {
             it.release()
             it.player.release()
             dsp.close()
+            analysisTap.close()
         }
         session = null
         super.onDestroy()

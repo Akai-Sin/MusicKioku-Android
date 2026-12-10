@@ -1,5 +1,5 @@
 //! Portable AutoMix analysis from desktop mix.rs (GPL-3.0-only).
-//! JNI pitch ratio is wired into the Android player; AutoMix helpers are not yet wired.
+//! JNI pitch ratio and AutoMix duration policy are wired into Android; BPM uses Kotlin PCM analysis.
 
 pub mod limiter;
 
@@ -94,6 +94,15 @@ pub fn pitch_ratio(semitones: i32) -> f32 { 2f64.powf(semitones.clamp(-12, 12) a
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeCore_nativePitchRatio(
     _env: *mut core::ffi::c_void, _this: *mut core::ffi::c_void, semitones: i32,
 ) -> f32 { pitch_ratio(semitones) }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeCore_nativeTransitionMs(
+    _env: *mut core::ffi::c_void, _this: *mut core::ffi::c_void,
+    base_ms:i32, fade_ms:i32, bpm:f32,
+) -> i32 {
+    automix_transition_ms(base_ms.clamp(1000,12000) as u32,fade_ms.max(0) as u32,
+        if bpm.is_finite() && (65.0..=180.0).contains(&bpm) {Some(bpm)} else {None}) as i32
+}
 
 #[cfg(test)]
 mod tests {

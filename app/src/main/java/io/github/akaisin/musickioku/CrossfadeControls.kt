@@ -22,10 +22,17 @@ fun CrossfadeControls(){
             Switch(checked=config.enabled,onCheckedChange={config=config.copy(enabled=it);store.save(config)})
         }
         Text(status,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Duration: ${config.seconds} s")
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text("AutoMix (experimental)",fontWeight=FontWeight.SemiBold)
+                Text("Adaptive duration from recent PCM energy and estimated BPM.",style=MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked=config.automix,enabled=config.enabled,onCheckedChange={config=config.copy(automix=it);store.save(config)})
+        }
+        Text(if(config.automix)"Base duration: ${config.seconds} s" else "Duration: ${config.seconds} s")
         Slider(value=config.seconds.toFloat(),onValueChange={config=config.copy(seconds=it.roundToInt().coerceIn(1,12))},
             onValueChangeFinished={store.save(config)},enabled=config.enabled,valueRange=1f..12f,steps=10)
-        Text("Local consecutive tracks only; bypassed with EQ/DSP, speed/pitch, repeat or shuffle. Handoff is experimental and may not be gapless.",
+        Text("Local consecutive tracks only; bypassed with EQ/DSP, speed/pitch, repeat or shuffle. Handoff is experimental and may not be gapless. AutoMix does not yet beat-align tracks, skip the next intro, or mix bass bands.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

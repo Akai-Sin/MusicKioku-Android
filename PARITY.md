@@ -44,4 +44,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Native playback lifecycle | Guarded early live handoff with revision-scoped preflight, current-position capture and bounded partial wake lock (CI pending) | Zero-PCM initial native routing, real-device handoff/focus/FGS, all buffer profiles and shuffle restore |
 
-| Native startup routing | Startup-only buffer eligibility and per-selection playback latch; no intentional live handoff (CI pending) | Exclusive pre-Play barrier, background/focus/device validation, shuffle order preservation |
+| Native startup routing | Startup-only buffer eligibility and per-selection playback latch; no intentional live handoff (CI 48632371170 passed) | Exclusive pre-Play barrier, background/focus/device validation, shuffle order preservation |
+
+| Backend queue transfer | Canonical queue, selected slot and validated shuffle permutation across Rust/Media3 and output changes (CI pending) | Persistent snapshot order, real-device controller and timeline verification |

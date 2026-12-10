@@ -1,5 +1,14 @@
 package io.github.akaisin.musickioku
 
+/** Canonical playlist plus optional permutation in playback order. */
+internal data class QueueTransfer<T>(val items:List<T>,val index:Int,val order:List<Int>?=null){
+    fun valid():Boolean{
+        if(items.isEmpty())return index==-1&&order==null
+        return index in items.indices&&(order==null||
+            (order.size==items.size&&order.all{it in items.indices}&&order.toSet().size==items.size))
+    }
+}
+
 /** MediaSession transport queue. Duplicate media IDs must keep separate identities. */
 internal class SessionQueue<T> {
     data class Entry<T>(val uid:Long,val item:T)
@@ -52,22 +61,45 @@ internal class SessionQueue<T> {
             original=entries.map{it.uid}
             entries.clear();entries.addAll(permutation.map{rotated[it]});index=0
         }else{
-            val saved=original?:return true
             val uid=current?.uid
-            val places=saved.withIndex().associate{it.value to it.index}
-            val cur=index
-            val at=places[uid]
-            val anchor=at?:entries.take(cur.coerceAtLeast(0)).asReversed()
-                .firstNotNullOfOrNull{places[it.uid]}
-            val key=entries.withIndex().associate{(i,e)->
-                val old=places[e.uid]
-                val base=old?:anchor?:0
-                val group=if(old!=null)1 else if(at!=null){if(i<cur)0 else 2}else if(anchor!=null)2 else 0
-                e.uid to (base.toLong()*3+group)
-            }
-            entries.sortBy{key.getValue(it.uid)}
+            val canonical=canonicalEntries()
+            entries.clear();entries.addAll(canonical)
             restore(uid,0);original=null
         }
+        return true
+    }
+    private fun canonicalEntries():List<Entry<T>>{
+        val saved=original?:return entries.toList()
+        val places=saved.withIndex().associate{it.value to it.index}
+        val cur=index
+        val at=places[current?.uid]
+        val anchor=at?:entries.take(cur.coerceAtLeast(0)).asReversed()
+            .firstNotNullOfOrNull{places[it.uid]}
+        val key=entries.withIndex().associate{(i,e)->
+            val old=places[e.uid]
+            val base=old?:anchor?:0
+            val group=if(old!=null)1 else if(at!=null){if(i<cur)0 else 2}else if(anchor!=null)2 else 0
+            e.uid to (base.toLong()*3+group)
+        }
+        return entries.sortedBy{key.getValue(it.uid)}
+    }
+    fun transfer():QueueTransfer<T>{
+        val canonical=canonicalEntries()
+        val indices=canonical.withIndex().associate{it.value.uid to it.index}
+        val selected=current?.uid?.let{indices[it]}?:-1
+        return QueueTransfer(canonical.map{it.item},selected,
+            if(shuffled&&entries.isNotEmpty())entries.map{indices.getValue(it.uid)}else null)
+    }
+    /** Reject malformed snapshots before changing the queue. */
+    fun adopt(snapshot:QueueTransfer<T>):Boolean{
+        if(!snapshot.valid())return false
+        set(snapshot.items,snapshot.index)
+        val order=snapshot.order?:return true
+        val uid=current?.uid
+        val canonical=entries.toList()
+        original=canonical.map{it.uid}
+        entries.clear();entries.addAll(order.map{canonical[it]})
+        restore(uid,0)
         return true
     }
     /** Android Player repeat constants: OFF=0, ONE=1, ALL=2. */

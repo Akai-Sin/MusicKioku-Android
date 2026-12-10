@@ -34,6 +34,13 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private val handler=Handler(Looper.getMainLooper())
     private val engine=DesktopPlaybackController(app)
     private val queue=SessionQueue<MediaItem>()
+    internal fun queueTransfer()=queue.transfer()
+    /** Service-only import before the new player acquires audio focus. */
+    internal fun adoptQueue(snapshot:QueueTransfer<MediaItem>,positionMs:Long):Boolean{
+        if(disposed||prepared||active!=null||wantPlay||!queue.adopt(snapshot))return false
+        pos=positionMs.coerceAtLeast(0);duration=0;error=null;status=Player.STATE_IDLE
+        invalidateState();return true
+    }
     private val audio=app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var focus:AudioFocusRequest?=null
     private var focusGeneration=0L

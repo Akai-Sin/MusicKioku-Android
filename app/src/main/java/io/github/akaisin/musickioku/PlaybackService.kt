@@ -54,7 +54,10 @@ class PlaybackService : MediaSessionService() {
     private val startupWindow=NativeStartupWindow<StartupSelection>()
     private fun observeStartup(player:ExoPlayer)=startupWindow.observe(
         StartupSelection(player,player.currentMediaItemIndex,player.currentMediaItem),player.isPlaying)
-    private data class RouteKey(val items:List<MediaItem>,val index:Int,val positionKey:Long,val playing:Boolean,val revision:Long)
+    private data class RouteKey(val queue:QueueTransfer<MediaItem>,val positionKey:Long,val playing:Boolean,val revision:Long){
+        val items get()=queue.items
+        val index get()=queue.index
+    }
     private var nativeWakeLock:PowerManager.WakeLock?=null
     private val probeGate=BackendProbeGate<RouteKey>()
     private var blockedQueue:List<MediaItem>?=null
@@ -91,7 +94,8 @@ class PlaybackService : MediaSessionService() {
             // Discontinuities and timeline edits invalidate an in-flight probe,
             // even when the same media item becomes selected again.
             if(events.contains(Player.EVENT_POSITION_DISCONTINUITY)||events.contains(Player.EVENT_TIMELINE_CHANGED)||
-                events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))routeRevision++
+                events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)||
+                events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))routeRevision++
             syncNativeWakeLock()
             if(events.contains(Player.EVENT_IS_PLAYING_CHANGED)||events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||
                 events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)||
@@ -173,15 +177,16 @@ class PlaybackService : MediaSessionService() {
         switching=true
         var replacement:ExoPlayer?=null
         try{
-            val items=(0 until old.mediaItemCount).map{old.getMediaItemAt(it)}
-            val index=old.currentMediaItemIndex
+            val transfer=queueTransfer(old)?:return
+            val items=transfer.items
+            val index=transfer.index
             val position=old.currentPosition.coerceAtLeast(0L)
             val parameters=requested.playback(old.playbackParameters.speed,old.playbackParameters.pitch)
             val next=createPlayer(requested,requestedBuffer)
             replacement=next
             if(index in items.indices)next.setMediaItems(items,index,position)
             next.repeatMode=old.repeatMode
-            next.shuffleModeEnabled=old.shuffleModeEnabled
+            installShuffle(next,transfer)
             next.playbackParameters=PlaybackParameters(parameters.first,parameters.second)
             // Never raise user volume or auto-start a stream when changing mode.
             crossfade?.close();crossfade=null
@@ -210,6 +215,32 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun playlist(player:Player)=List(player.mediaItemCount){player.getMediaItemAt(it)}
+    private fun queueTransfer(player:Player):QueueTransfer<MediaItem>?{
+        if(player is DesktopSessionPlayer)return player.queueTransfer().takeIf{it.valid()}
+        val items=playlist(player)
+        if(items.isEmpty())return QueueTransfer(emptyList(),-1)
+        val order=if(player.shuffleModeEnabled){
+            val timeline=player.currentTimeline
+            if(timeline.windowCount!=items.size)return null
+            val indices=ArrayList<Int>(items.size)
+            var i=timeline.getFirstWindowIndex(true)
+            while(i!=C.INDEX_UNSET&&indices.size<items.size){
+                if(i !in items.indices)return null
+                indices.add(i)
+                i=timeline.getNextWindowIndex(i,Player.REPEAT_MODE_OFF,true)
+            }
+            if(i!=C.INDEX_UNSET)return null
+            indices.toList()
+        }else null
+        return QueueTransfer(items,player.currentMediaItemIndex,order).takeIf{it.valid()}
+    }
+    private fun installShuffle(player:ExoPlayer,transfer:QueueTransfer<MediaItem>){
+        transfer.order?.let{
+            player.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
+                it.toIntArray(),System.nanoTime()))
+        }
+        player.shuffleModeEnabled=transfer.order!=null
+    }
     private fun localQueue(items:List<MediaItem>):Boolean=items.isNotEmpty()&&items.all{item->
         val local=item.localConfiguration
         local!=null&&SourceCompatibility.localCandidate(local.uri.scheme,local.uri.authority)&&
@@ -223,11 +254,12 @@ class PlaybackService : MediaSessionService() {
                 initialBuffering=old.playbackState==Player.STATE_BUFFERING,
                 suppressed=old.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE,
                 hasPlayed=hasPlayed)||
-            old.shuffleModeEnabled||old.playerError!=null||
+            old.playerError!=null||
             !NativeCore.available||!eligibleMode()||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
-        val items=playlist(old)
-        if(!localQueue(items)||items==blockedQueue||old.currentMediaItemIndex !in items.indices)return null
-        return RouteKey(items,old.currentMediaItemIndex,old.currentPosition.coerceAtLeast(0),old.playWhenReady,routeRevision)
+        val transfer=queueTransfer(old)?:return null
+        val items=transfer.items
+        if(!localQueue(items)||items==blockedQueue||transfer.index !in items.indices)return null
+        return RouteKey(transfer,old.currentPosition.coerceAtLeast(0),old.playWhenReady,routeRevision)
     }
     private fun syncNativeWakeLock(renew:Boolean=false){
         val player=session?.player
@@ -255,7 +287,7 @@ class PlaybackService : MediaSessionService() {
         val current=session?:return
         val old=current.player
         if(old is DesktopSessionPlayer){
-            val items=playlist(old)
+            val items=old.queueTransfer().items
             val problem=when{
                 old===frozen->fallbackReason
                 old.playerError!=null->"Rust source or output failed; Media3 fallback."
@@ -302,7 +334,7 @@ class PlaybackService : MediaSessionService() {
         try{
             val next=DesktopSessionPlayer(this)
             replacement=next
-            next.setMediaItems(key.items,key.index,position)
+            if(!next.adoptQueue(key.queue,position))throw IllegalStateException("Invalid native queue transfer")
             next.repeatMode=old.repeatMode
             next.playbackParameters=old.playbackParameters
             next.volume=old.volume
@@ -348,21 +380,16 @@ class PlaybackService : MediaSessionService() {
         switching=true
         var replacement:ExoPlayer?=null
         try{
-            val items=playlist(old)
-            val index=old.currentMediaItemIndex
+            val transfer=queueTransfer(old)?:return
+            val items=transfer.items
+            val index=transfer.index
             val requested=modeSettings.load();val buffer=modeSettings.buffer()
             val params=requested.playback(old.playbackParameters.speed,old.playbackParameters.pitch)
             val next=createPlayer(requested,buffer)
             replacement=next
             if(index in items.indices)next.setMediaItems(items,index,old.currentPosition.coerceAtLeast(0))
             next.repeatMode=old.repeatMode
-            if(old.shuffleModeEnabled&&items.isNotEmpty()){
-                // Rust timeline is already physically shuffled. Preserve the
-                // visible order rather than randomizing it a second time.
-                next.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
-                    IntArray(items.size){it},System.nanoTime()))
-                next.shuffleModeEnabled=true
-            }
+            installShuffle(next,transfer)
             next.playbackParameters=PlaybackParameters(params.first,params.second)
             next.volume=old.volume;next.playWhenReady=false
             old.removeListener(listener)

@@ -17,7 +17,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun OnlineWorkspace(provider: String, page: String) {
+fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
+    if (provider == "Spotify") { SpotifyWorkspace(spotify, page); return }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val catalog = remember { YouTubeCatalog() }

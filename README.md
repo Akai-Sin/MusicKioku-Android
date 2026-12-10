@@ -15,7 +15,7 @@ Nguồn desktop: gói YTM RS.zip, snapshot ghi trong ZIP `66bcf848ac3ff9e920714b
 - Playback speed/pitch, JNI tùy chọn (Kotlin fallback), Song Info lấy thông tin track từ Media3 và thời điểm buffer.
 - Bảng màu tĩnh từ 30 preset desktop (accent, nền, màu chữ phụ và bán kính): lưu lựa chọn; chưa port shader, font, hiệu ứng động hoặc bố cục riêng của từng theme. Giữ preset gốc trong `reference/theme-presets/`.
 - Local Mix: cùng nghệ sĩ, cùng album + nghệ sĩ, hoặc shuffle thư viện; tránh trùng ID, giữ bài hiện tại và chỉ thay hàng đợi sau bài đang phát. Không phải AI Mix hoặc đề xuất online. Metadata album được lưu khi import mới.
-- YouTube guest catalog search (experimental, no sign-in); Spotify opens its official search. Neither has native online playback yet. No passwords or imported account cookies.
+- YouTube guest catalog search (experimental, no sign-in); Spotify experimental OAuth PKCE and Web API catalog/liked-song reads (requires registered Client ID). Neither has native online playback yet. No passwords or imported account cookies.
 
 ## Build thử nghiệm trên máy có SDK
 
@@ -59,3 +59,7 @@ The service checkpoints up to 1,000 queue entries around the current track, posi
 ## Online catalog foundation
 
 Native first-page guest song search uses YouTube Music's internal metadata endpoint, adapted from desktop search/filter structures. It reads client configuration from the official homepage, does not import account cookies, does not resolve audio streams, and stops on errors rather than bypassing restrictions. Query is sent only on explicit search; results open the official service. This undocumented endpoint can change or be unavailable due to region, consent or server policy; live Android verification is pending. Spotify search currently opens the official Spotify app/site; native account integration is not implemented. Added four parser unit tests (fixture-based); CI now runs :app:testDebugUnitTest before building. Playback resumption was built successfully in run 48475124695.
+
+## Spotify account integration (experimental)
+
+Create your own eligible app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard), register the exact redirect URI `io.github.akaisin.musickioku.spotify://callback`, and enter the public Client ID in MusicKioku's Spotify workspace. No Client Secret is needed. The browser performs login/consent; the app validates single-use state and exchanges the authorization code using PKCE S256. Refresh/access tokens and pending verifier are encrypted with Android Keystore AES-GCM; no plaintext fallback or tokens in source. Sign out clears local tokens; revoke the app separately in Spotify account settings if desired. Search and read the first page of liked songs (user-library-read); tracks open the official Spotify service. Spotify app eligibility, Premium and access-tier restrictions apply; live login and API behavior still need real-device testing with a registered app. No native streaming, playlist editing or Spotify DRM bypass. Five new unit tests cover PKCE and response fixtures. Previous YouTube catalog CI succeeded (48476010241).

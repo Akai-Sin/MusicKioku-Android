@@ -26,6 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackParameters
@@ -40,12 +42,25 @@ import kotlinx.coroutines.withContext
 private val LocalPalette = staticCompositionLocalOf { ThemeCatalog.byId("classic") }
 
 class MainActivity : ComponentActivity() {
+    private lateinit var spotify: SpotifyAccount
     private var controller by mutableStateOf<MediaController?>(null)
     private var future: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val store = Library(this)
-        setContent { MusicKioku(controller, store) }
+        spotify = SpotifyAccount(applicationContext)
+        val callback = intent?.data?.takeIf { it.scheme == "io.github.akaisin.musickioku.spotify" }
+        setContent { MusicKioku(controller, store, spotify, callback != null) }
+        lifecycleScope.launch(Dispatchers.IO) {
+            spotify.initialize()
+            callback?.let { spotify.callback(it) }
+        }
+        if(callback != null) setIntent(Intent(this, MainActivity::class.java))
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val uri = intent.data?.takeIf { it.scheme == "io.github.akaisin.musickioku.spotify" } ?: return
+        lifecycleScope.launch(Dispatchers.IO) { spotify.callback(uri) }
     }
     override fun onStart() {
         super.onStart()
@@ -61,7 +76,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun MusicKioku(player: MediaController?, store: Library) {
+private fun MusicKioku(player: MediaController?, store: Library, spotify: SpotifyAccount, spotifyCallback: Boolean) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var library by remember { mutableStateOf(store.load()) }
@@ -71,8 +86,8 @@ private fun MusicKioku(player: MediaController?, store: Library) {
     var createPlaylist by remember { mutableStateOf(false) }
     var addTrack by remember { mutableStateOf<Song?>(null) }
     var deletePlaylist by remember { mutableStateOf<LocalPlaylist?>(null) }
-    var workspace by remember { mutableStateOf("Local") }
-    var page by remember { mutableStateOf("Home") }
+    var workspace by rememberSaveable { mutableStateOf(if(spotifyCallback) "Spotify" else "Local") }
+    var page by rememberSaveable { mutableStateOf("Home") }
     var themeId by remember { mutableStateOf(store.themeId()) }
     var themeMenu by remember { mutableStateOf(false) }
     var mixMenu by remember { mutableStateOf(false) }
@@ -248,7 +263,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                     item { Text("Pitch  $semitones semitones", color=Muted); Slider(value=semitones.toFloat(), onValueChange={semitones=it.toInt(); player?.setPlaybackParameters(PlaybackParameters(speed, NativeCore.pitchRatio(semitones)))}, valueRange=-12f..12f, steps=23) }
                                     item { Text("Audio output", fontWeight=FontWeight.Bold); Text("Media3 / Android system mixer. Bit-perfect output is not implemented or verified.",color=Muted) }
                                     item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
-                                    item { Text("YouTube guest metadata search is experimental. Native online playback, Spotify integration, extensions, AutoMix, EQ and lossless routing are not yet available.",color=Muted) }
+                                    item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions, AutoMix, EQ and lossless routing are not yet available.",color=Muted) }
                                 }
                                 "Now Playing" -> {
                                     Heading("Now Playing")
@@ -371,7 +386,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                 else -> {
                                     Heading(if(workspace=="Local") page else "$workspace $page")
                                     if(workspace!="Local") {
-                                        key(workspace, page) { OnlineWorkspace(workspace, page) }
+                                        key(workspace, page) { OnlineWorkspace(workspace, page, spotify) }
                                     } else {
                                         OutlinedTextField(search,{search=it},placeholder={Text("Search songs, artists, albums")},singleLine=true,modifier=Modifier.fillMaxWidth())
                                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){ TextButton(onClick={audioPicker.launch(arrayOf("audio/*"))}){Text("+ Import audio")};TextButton(onClick={addUrl=true}){Text("+ HTTPS audio")}}

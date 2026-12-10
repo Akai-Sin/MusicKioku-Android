@@ -21,6 +21,8 @@ internal object NativeMixerTransport {
     external fun transitionFrame():Long
     external fun setTempo(speed:Float,keepPitch:Boolean,semitones:Int):Boolean
     external fun setHush(on:Boolean):Boolean
+    // Replacement seek primitive; sink flush and clock rebase still pending.
+    external fun replaceSeekLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,playing:Boolean):Long
     external fun positionMs():Long
     external fun configureDsp(enabled:Boolean,gains:FloatArray,noClip:Boolean,limit:Boolean,crossfeed:Int,mono:Boolean,balance:Int,reverb:Int,room:Int):Boolean
     external fun setSpectrum(on:Boolean):Boolean

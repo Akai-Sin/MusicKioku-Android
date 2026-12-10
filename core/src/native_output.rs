@@ -55,6 +55,19 @@ impl Session{
         if self.started{self.generation=1;}
         self.started
     }
+    // Replacement seek is transactional with respect to source preparation:
+    // the old decoder/queue is unchanged if opening or format validation fails.
+    fn replace_for_seek<S:Source+Send+'static>(&mut self,expected:u64,source:S,at:Duration,
+        failed:Arc<AtomicBool>,playing:bool)->bool{
+        if !self.started||self.eof||self.source_ended||self.generation!=expected||
+            failed.load(Ordering::Relaxed){return false;}
+        let Some(clock)=self.mixer.replace_for_seek(source,at,playing,Normalize::Off,None)else{return false;};
+        self.next=None;
+        self.outgoing_failed=if playing{Some(self.failed.clone())}else{None};
+        self.failed=failed;self.clock=Some(clock);
+        self.generation+=1;self.transition_frame=self.rendered_frames;
+        true
+    }
     fn set_tempo(&self,speed:f32,keep_pitch:bool,semitones:i32)->bool{
         if !speed.is_finite()||!(0.5..=2.0).contains(&speed)||!(-12..=12).contains(&semitones){return false;}
         self.mixer.speed.set(speed);
@@ -239,6 +252,24 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_tr
     catch_unwind(AssertUnwindSafe(||SESSION.with(|slot|slot.borrow().as_ref().map_or(-1,|s|s.transition_frame as i64)))).unwrap_or(-1)
 }
 
+// Prepare a replacement decoder on the worker. The caller must arrange
+// sink flush/rebase and generation-aware clock reset before using this API.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_replaceSeekLocal(
+    _env:JNIEnv,_obj:JObject,expected:jlong,fd:jint,start:jlong,len:jlong,at_ms:jlong,playing:jboolean)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        if expected<=0{return -1;}
+        SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            let Some(s)=slot.as_mut()else{return -1;};
+            if s.generation!=expected as u64||!s.started||s.eof||s.source_ended{return -1;}
+            let failed=Arc::new(AtomicBool::new(false));
+            let Some((decoder,at,duration))=open_local(fd,start,len,at_ms,failed.clone())else{return -1;};
+            if !s.replace_for_seek(expected as u64,decoder,at,failed,playing!=0){return -1;}
+            duration.as_millis() as i64
+        })
+    })).unwrap_or(-1)
+}
 // All controls run on the same thread as render, never on the UI thread.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_setHush(
@@ -369,6 +400,20 @@ mod tests{
         assert_eq!(s.transition_frame,4800);
         assert!((overlap[48192]-0.4).abs()<0.003);
         assert!((overlap[119999]-0.6).abs()<1e-5);
+    }
+    #[test]fn replacement_seek_cancels_next_only_on_success(){
+        let mut s=Session::new(48000).unwrap();
+        assert!(s.start(source(vec![0.2;192000]),Duration::ZERO));
+        assert!(s.queue_next(1,next(vec![0.3;192000],0,0)));
+        let mut out=[0.0;4096];assert_eq!(s.read(&mut out),Some(4096));
+        let flag=Arc::new(AtomicBool::new(false));
+        assert!(!s.replace_for_seek(2,source(vec![0.4;192000]),Duration::from_millis(500),flag.clone(),true));
+        assert!(s.next.is_some());assert_eq!(s.generation,1);
+        assert!(s.replace_for_seek(1,source(vec![0.4;192000]),Duration::from_millis(500),flag,true));
+        assert!(s.next.is_none());assert_eq!(s.generation,2);assert_eq!(s.transition_frame,2048);
+        assert_eq!(s.position_ms(),Some(500));
+        assert_eq!(s.read(&mut out),Some(4096));
+        assert!((out[4095]-0.4).abs()<0.002);
     }
     #[test]fn pause_resume_uses_desktop_meter_ramp(){
         let mut s=Session::new(48000).unwrap();

@@ -125,6 +125,20 @@ const HOLD:u32=1<<31;
 const AUTOMIX_FLAG:u32=1<<30;
 const FADE_MS_MASK:u32=!(HOLD|AUTOMIX_FLAG);
 const QUICK_FADE_MS:u32=40;
+/// How long a seek crossfades from where it was to where it's going. Cutting from one
+/// spot straight to another clicks; this is too short to hear as a fade, and nothing waits for it.
+const SEEK_FADE_MS: u32 = 10;
+
+/// What a seek in place read from the old spot before it went (`at` of them played): the
+/// first `from` as they are (the rest of a stereo frame, so the new spot starts on its left
+/// channel), the rest crossfaded into the new spot. All as they are if the seek failed.
+struct SeekTail {
+    old: Vec<f32>,
+    at: usize,
+    from: usize,
+}
+
+
 const NORM_GLIDE_TAU_MS:u32=5;
 const PAUSE_FADE_MS:u32=200;
 const INSTANT_FADE_MS:u32=5;
@@ -154,7 +168,7 @@ impl MeterControl{
         self.norm.store(normalization_gain(level,loudness_db,false).to_bits(),Ordering::Relaxed);
     }
     pub fn fade_out(&self,ms:u32,automix:bool,hold:bool){
-        let duration=ms.clamp(QUICK_FADE_MS,12000);
+        let duration=ms.clamp(SEEK_FADE_MS,12000);
         self.fade_out.store(duration | (if automix{AUTOMIX_FLAG}else{0}) | (if hold{HOLD}else{0}),Ordering::Relaxed);
     }
     pub fn hush(&self,on:bool,instant:bool){
@@ -165,8 +179,8 @@ impl MeterControl{
 }
 
 /// Per-song PCM processing taken from PC Meter::next (normalization, ramp,
-/// 140 Hz split and pause glide). No gate/seek-tail yet; those depend on the
-/// queue controller and will be ported with it. The format is fixed per source.
+/// 140 Hz split, pause glide and original SeekTail). Gapless gating is handled
+/// at the session layer. The format is fixed per source.
 struct Meter<S>{
     inner:S,
     control:Arc<MeterControl>,
@@ -180,6 +194,7 @@ struct Meter<S>{
     phase:usize,
     lp:[f32;8],
     lp_alpha:f32,
+    tail:Option<SeekTail>,
 }
 impl<S:Source> Meter<S>{
     fn samples(&self,ms:u32)->u32{
@@ -191,12 +206,29 @@ impl<S:Source> Meter<S>{
         let lp_alpha=1.0-(-2.0*std::f32::consts::PI*140.0/rate).exp();
         let cur_norm=f32::from_bits(control.norm.load(Ordering::Relaxed));
         let mut m=Self{inner,control,cur_norm,norm_alpha:1.0,ramp:None,seen_out:0,pause:1.0,
-            pause_step:0.0,instant_step:0.0,phase:0,lp:[0.0;8],lp_alpha};
+            pause_step:0.0,instant_step:0.0,phase:0,lp:[0.0;8],lp_alpha,tail:None};
         m.pause_step=1.0/m.samples(PAUSE_FADE_MS) as f32;
         m.instant_step=1.0/m.samples(INSTANT_FADE_MS) as f32;
         m.norm_alpha=1.0-(-1.0/m.samples(NORM_GLIDE_TAU_MS) as f32).exp();
         if fade_in_ms>0{m.ramp=Some(Ramp::In{at:0,len:m.samples(fade_in_ms.min(12000)),automix});}
         m
+    }
+    /// The next sample from `inner`, or from a seek's `SeekTail`.
+    fn raw(&mut self) -> Option<f32> {
+        let Some(t) = &mut self.tail else { return self.inner.next() };
+        let old = t.old[t.at];
+        t.at += 1;
+        let s = if t.at > t.from {
+            let g = (t.at - t.from) as f32 / (t.old.len() - t.from + 1) as f32;
+            // The new spot may be the song's last few ms: the old one still fades out.
+            self.inner.next().unwrap_or(0.0) * g + old * (1.0 - g)
+        } else {
+            old
+        };
+        if t.at == t.old.len() {
+            self.tail = None;
+        }
+        Some(s)
     }
 }
 impl<S:Source> Iterator for Meter<S>{
@@ -218,7 +250,7 @@ impl<S:Source> Iterator for Meter<S>{
             let diff=target_norm-self.cur_norm;
             self.cur_norm=if diff.abs()<1e-5{target_norm}else{self.cur_norm+diff*self.norm_alpha};
         }
-        let raw_sample=self.inner.next()?;
+        let raw_sample=self.raw()?;
         let mut s=raw_sample*self.cur_norm;
         if let Some(ramp)=&mut self.ramp{
             if ramp.is_automix(){
@@ -248,7 +280,18 @@ impl<S:Source> Source for Meter<S>{
     fn channels(&self)->rodio::ChannelCount{self.inner.channels()}
     fn sample_rate(&self)->rodio::SampleRate{self.inner.sample_rate()}
     fn total_duration(&self)->Option<Duration>{self.inner.total_duration()}
-    // No seek until the desktop SeekTail and queue generation logic is ported.
+    /// It reads on to the end of the stereo frame it's in first: rodio can seek between left
+    /// and right, and the new spot starts on the left. Heard, a few ms more, to crossfade into it.
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        let ch = self.inner.channels().get() as usize;
+        let pad = (ch - self.phase) % ch;
+        let n = pad + if self.pause > 0.0 { self.samples(SEEK_FADE_MS) as usize / ch * ch } else { 0 };
+        let old: Vec<f32> = std::iter::from_fn(|| self.raw()).take(n).collect();
+        let done = self.inner.try_seek(pos);
+        let from = if done.is_ok() { pad.min(old.len()) } else { old.len() };
+        self.tail = (!old.is_empty()).then_some(SeekTail { old, at: 0, from });
+        done
+    }
 }
 
 /// Actual Rodio single PCM mixer with original Tempo per source and post-mix
@@ -275,12 +318,22 @@ impl DesktopMixer{
     /// is the desktop Tempo clock. Control and pull are serialized by &mut self.
     pub fn start<S:Source+Send+'static>(&mut self,source:S,at:Duration,
         fade_ms:u32,automix:bool,hold:bool,level:Normalize,loudness_db:Option<f32>)->Option<Arc<AtomicU64>>{
+        self.install(source,at,fade_ms,automix,hold,level,loudness_db,QUICK_FADE_MS)
+    }
+    /// PC put_in: a replacement decoder crossfades for 10 ms while playing;
+    /// a paused replacement does not overlap. No platform sink reset here.
+    pub(crate) fn replace_for_seek<S:Source+Send+'static>(&mut self,source:S,at:Duration,
+        playing:bool,level:Normalize,loudness_db:Option<f32>)->Option<Arc<AtomicU64>>{
+        self.install(source,at,if playing{SEEK_FADE_MS}else{0},false,false,level,loudness_db,SEEK_FADE_MS)
+    }
+    fn install<S:Source+Send+'static>(&mut self,source:S,at:Duration,
+        fade_ms:u32,automix:bool,hold:bool,level:Normalize,loudness_db:Option<f32>,minimum:u32)->Option<Arc<AtomicU64>>{
         if !(1..=8).contains(&source.channels().get())||!(8000..=192000).contains(&source.sample_rate().get()){return None;}
         if let Some(old)=self.outgoing.take(){old.stop();}
         let mut fade=0;
         if let Some(old)=self.current.take(){
             if fade_ms==0{old.stop();}
-            else{fade=fade_ms.clamp(QUICK_FADE_MS,12000);old.fade_out(fade,automix,hold);self.outgoing=Some(old);}
+            else{fade=fade_ms.clamp(minimum,12000);old.fade_out(fade,automix,hold);self.outgoing=Some(old);}
         }
         self.dsp.set_normalization_limiter(level!=Normalize::Off);
         let clock=Arc::new(AtomicU64::new(0));
@@ -334,6 +387,32 @@ mod tests{
     fn stereo(l:f32,r:f32)->SamplesBuffer{
         SamplesBuffer::new(NonZero::new(2).unwrap(),NonZero::new(48000).unwrap(),
             (0..96000).flat_map(|_|[l,r]).collect::<Vec<_>>())
+    }
+    #[test]fn seek_tail_preserves_stereo_and_crossfades(){
+        let samples=(0..48000).flat_map(|i|if i<24000{[0.25,-0.25]}else{[-0.25,0.25]}).collect::<Vec<_>>();
+        let buf=SamplesBuffer::new(NonZero::new(2).unwrap(),NonZero::new(48000).unwrap(),samples);
+        let t=Tempo::new(buf,Arc::new(Speed::default()),Duration::ZERO,Arc::new(AtomicU64::new(0)));
+        let mut meter=Meter::new(t,Arc::new(MeterControl::new(1.0)),0,false);
+        let old:Vec<_>=meter.by_ref().take(441).collect();
+        assert_eq!(old[440],0.25);
+        meter.try_seek(Duration::from_millis(600)).unwrap();
+        let v:Vec<_>=meter.by_ref().take(1201).collect();
+        assert_eq!(v[0],-0.25);
+        assert!(v[1]>0.24&&v[2]< -0.24);
+        assert!(v[959]< -0.24&&v[960]>0.24);
+        assert_eq!(v[1200],0.25);
+        assert_eq!(v.len(),1201);
+    }
+    #[test]fn replacement_seek_has_ten_ms_overlap(){
+        let mut m=DesktopMixer::new(48000).unwrap();
+        m.start(stereo(0.2,-0.2),Duration::ZERO,0,false,false,Normalize::Off,None).unwrap();
+        let mut out=vec![0.0;4096];assert_eq!(m.render(&mut out),4096);
+        m.replace_for_seek(stereo(0.6,-0.6),Duration::from_millis(100),true,Normalize::Off,None).unwrap();
+        assert_eq!(m.render(&mut out),4096);
+        assert!((out[192]-0.2).abs()<0.002);
+        assert!((out[672]-0.4).abs()<0.003);
+        assert!((out[1152]-0.6).abs()<0.002);
+        assert!((out[4095]+0.6).abs()<0.002);
     }
     #[test]fn desktop_ramp_shapes(){
         let i=Ramp::In{at:50,len:100,automix:false};

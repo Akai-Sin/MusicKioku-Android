@@ -23,6 +23,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var stateStore: PlaybackStateStore
     private lateinit var equalizer: SessionEqualizer
     private lateinit var dsp: MusicDspProcessor
+    private var crossfade: LocalCrossfade? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
     private val checkpoint = object : Runnable {
@@ -89,6 +90,7 @@ class PlaybackService : MediaSessionService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) { equalizer.refresh(audioSessionId) }
         })
         equalizer.refresh(player.audioSessionId)
+        crossfade = LocalCrossfade(this, player)
         handler.postDelayed(checkpoint, 5000L)
     }
 
@@ -114,6 +116,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(checkpoint)
+        crossfade?.close()
+        crossfade = null
         equalizer.close()
         session?.let {
             it.player.removeListener(listener)

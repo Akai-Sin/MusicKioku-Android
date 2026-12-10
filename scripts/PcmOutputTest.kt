@@ -40,5 +40,29 @@ fun main(){
     check(toggles==listOf(false,true,false))
     var cancelledAt=0L
     check(PcmOutputPump.run({error("paused must not decode")},{_,_,_->error("paused must not write")},{0L},{cancelledAt},{cancelledAt+=100},{cancelledAt>=500},paused={true})==PcmOutputPump.Result.CANCELLED)
-    println("Float PCM output pump: partial writes, EOF drain, wrap, cancellation, pause/resume and errors passed")
+    // Soft pause: finish the old block, write two ramp blocks, drain,
+    // then pause. Resume clears hush before the next read.
+    var ms=0L;var frames=0L;var head2=0L;var reads2=0
+    var requested=false;var muted=false;var sinkPaused=false
+    val events=mutableListOf<String>()
+    val soft=PcmOutputPump.run({
+        if(reads2++==0)4
+        else if(reads2<=3){check(muted);4}
+        else {check(!muted);0}
+    },{_,_,n->
+        frames+=n/2;requested=true;n
+    },{head2},{ms},{
+        ms+=10
+        if(!sinkPaused)head2=frames
+        else requested=false
+    },{false},paused={requested},onPause={p->
+        sinkPaused=p;events+="sink:$p"
+        if(p)check(head2==frames&&frames==6L)
+    },fadeFrames=4,onHush={h->muted=h;events+="hush:$h";true})
+    check(soft==PcmOutputPump.Result.COMPLETE)
+    check(events==listOf("sink:false","hush:true","sink:true","hush:false","sink:false"))
+    var hardAt=0L
+    check(PcmOutputPump.run({error("must not decode")},{_,_,_->error("must not write")},{0L},{hardAt},{hardAt+=10},{hardAt>=50},
+        paused={true},fadeFrames=9600,hardPause={true},onHush={error("hard pause must not ramp")})==PcmOutputPump.Result.CANCELLED)
+    println("Float PCM output pump: partial writes, EOF drain, wrap, cancellation, pause/resume, native hush and hard pause passed")
 }

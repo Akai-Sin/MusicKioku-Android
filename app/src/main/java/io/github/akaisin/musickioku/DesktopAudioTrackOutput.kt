@@ -20,6 +20,7 @@ internal object NativeMixerTransport {
     external fun generation():Long
     external fun transitionFrame():Long
     external fun setTempo(speed:Float,keepPitch:Boolean,semitones:Int):Boolean
+    external fun setHush(on:Boolean):Boolean
     external fun positionMs():Long
     external fun configureDsp(enabled:Boolean,gains:FloatArray,noClip:Boolean,limit:Boolean,crossfeed:Int,mono:Boolean,balance:Int,reverb:Int,room:Int):Boolean
     external fun setSpectrum(on:Boolean):Boolean
@@ -38,7 +39,7 @@ internal data class NextLocalOffer(val requestId:Long,val generation:Long,val ui
 internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
-        paused:()->Boolean={false},volume:()->Float={1f},
+        paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
         tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
@@ -82,6 +83,7 @@ internal object DesktopAudioTrackOutput {
             data class Prepared(val offer:NextLocalOffer,val length:Long,val lead:Long)
             var prepared:Prepared?=null
             var sourceDuration=duration
+            var hushed=false
             var appliedEffects:RustEffects?=null
             var spectrumRequest:SpectrumStatus.Request?=null
             var spectrumReady=false
@@ -90,7 +92,7 @@ internal object DesktopAudioTrackOutput {
             fun syncNext():Boolean{
                 // Limit render-ahead to one handoff. Wait until the next song
                 // is actually heard before preparing another one.
-                if(generation!=heard.generation)return true
+                if(hushed||paused()||generation!=heard.generation)return true
                 val desired=nextOffer()?.takeIf{it.generation==generation}
                 if(desired==attempted)return true
                 if(prepared!=null&&!NativeMixerTransport.clearNext(generation))return false
@@ -169,6 +171,15 @@ internal object DesktopAudioTrackOutput {
                 },onPlayed={frames->
                     heard=clock.heard(frames)
                     onState(isPaused,heard)
+                },fadeFrames=(rate*260/1000).coerceAtLeast(1),hardPause=hardPause,onHush={on->
+                    // PC cancels any queued-but-unstarted track on pause.
+                    if(on&&prepared!=null){
+                        if(!NativeMixerTransport.clearNext(generation))return@run false
+                        prepared=null
+                    }
+                    attempted=null
+                    hushed=on
+                    NativeMixerTransport.setHush(on)
                 })
         }catch(_:InterruptedException){
             Thread.currentThread().interrupt()

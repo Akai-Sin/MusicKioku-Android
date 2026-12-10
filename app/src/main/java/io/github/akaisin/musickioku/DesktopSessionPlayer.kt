@@ -76,7 +76,8 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
                 pos=s.positionMs;duration=s.durationMs
                 when(s.state){
                     PlaybackCommands.State.PREPARING->status=Player.STATE_BUFFERING
-                    PlaybackCommands.State.PLAYING,PlaybackCommands.State.PAUSED->status=Player.STATE_READY
+                    PlaybackCommands.State.PLAYING->status=Player.STATE_READY
+                    PlaybackCommands.State.PAUSED->{status=Player.STATE_READY;if(!wantPlay)dropFocus()}
                     PlaybackCommands.State.ENDED->{
                         active=null
                         if(wantPlay&&queue.advance(repeat)){
@@ -127,7 +128,13 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         focus=null
     }
     private fun pauseFor(why:Int){
-        wantPlay=false;reason=why;engine.pause();dropFocus()
+        wantPlay=false;reason=why
+        val immediate=why!=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        engine.offerNext(null);clearCue()
+        val accepted=engine.pause(immediate)
+        // Keep audio focus during the ordinary ramp, but never after focus
+        // loss/noisy output. The poll releases it once the sink is paused.
+        if(immediate||!accepted)dropFocus()
     }
     private fun clearCue(){
         cueKey=null;cueJob?.cancel();cueJob=null;cueAnalysis=null
@@ -137,7 +144,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         val candidate=queue.peekNext(repeat)
         val uri=candidate?.item?.localConfiguration?.uri
         val current=queue.current?.item?.localConfiguration?.uri
-        val offer=if(id!=null&&candidate!=null&&uri!=null)
+        val offer=if(wantPlay&&id!=null&&candidate!=null&&uri!=null)
             NextLocalOffer(id,heardGeneration,candidate.uid,uri) else null
         val config=fadeSettings.load()
         // Desktop scans the last 30 seconds within 60 seconds of EOF.

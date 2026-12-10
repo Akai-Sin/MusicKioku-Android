@@ -15,6 +15,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     private val app=context.applicationContext
     private val commands=PlaybackCommands<Uri>()
     val state get()=commands.snapshot
+    @Volatile private var immediatePause=false
     @Volatile private var nextOffer:NextLocalOffer?=null
     fun offerNext(offer:NextLocalOffer?){nextOffer=offer}
     @Volatile private var volume=1f
@@ -29,9 +30,15 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     fun setTempo(request:RustTempoRequest){tempo=request}
     fun setVolume(v:Float){if(v.isFinite())volume=v.coerceIn(0f,1f)}
     private val worker=Thread({runWorker()},"MusicKioku-RustPlayback").apply{isDaemon=true;start()}
-    fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0)=commands.play(uri,rate,atMs,initiallyPaused,trackUid)
-    fun pause()=commands.pause(true)
-    fun resume()=commands.pause(false)
+    fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0):Boolean{
+        immediatePause=initiallyPaused;return commands.play(uri,rate,atMs,initiallyPaused,trackUid)
+    }
+    fun pause(immediate:Boolean=false):Boolean{
+        // Do not downgrade a safety pause with a later ordinary Pause.
+        if(immediate||!commands.isPaused(commands.snapshot.id))immediatePause=immediate
+        return commands.pause(true)
+    }
+    fun resume():Boolean{val ok=commands.pause(false);immediatePause=false;return ok}
     fun seek(atMs:Long)=commands.seek(atMs)
     fun stop()=commands.stop()
     override fun close(){
@@ -46,7 +53,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
                 val r=commands.awaitNext(previous)?:return
                 previous=r.id
                 val result=DesktopAudioTrackOutput.playLocal(app,r.source,r.rate,r.atMs,
-                    cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},volume={volume},
+                    cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},hardPause={immediatePause},volume={volume},
                     tempo={tempo},effects={effects},trackUid=r.trackUid,
                     nextOffer={nextOffer?.takeIf{it.requestId==r.id}},
                     onState={paused,heard->

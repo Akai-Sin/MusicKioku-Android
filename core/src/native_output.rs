@@ -62,6 +62,7 @@ impl Session{
         self.mixer.speed.set_pitch(semitones);
         true
     }
+    fn set_hush(&self,on:bool){self.mixer.hush(on,false);}
     fn position_ms(&self)->Option<u64>{self.clock.as_ref().map(|c|c.load(Ordering::Relaxed))}
     fn failed(&self)->bool{
         self.failed.load(Ordering::Relaxed)||
@@ -240,6 +241,14 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_tr
 
 // All controls run on the same thread as render, never on the UI thread.
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_setHush(
+    _env:JNIEnv,_obj:JObject,on:jboolean)->jboolean{
+    yes(||SESSION.with(|slot|{
+        let slot=slot.borrow();let Some(s)=slot.as_ref()else{return false;};
+        s.set_hush(on!=0);true
+    }))
+}
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_setTempo(
     _env:JNIEnv,_obj:JObject,speed:jfloat,keep_pitch:jboolean,semitones:jint)->jboolean{
     yes(||SESSION.with(|slot|slot.borrow().as_ref().is_some_and(|s|s.set_tempo(speed,keep_pitch!=0,semitones))))
@@ -360,6 +369,21 @@ mod tests{
         assert_eq!(s.transition_frame,4800);
         assert!((overlap[48192]-0.4).abs()<0.003);
         assert!((overlap[119999]-0.6).abs()<1e-5);
+    }
+    #[test]fn pause_resume_uses_desktop_meter_ramp(){
+        let mut s=Session::new(48000).unwrap();
+        assert!(s.start(source(vec![0.25;192000]),Duration::ZERO));
+        let mut warm=vec![0.0;9600];assert_eq!(s.read(&mut warm),Some(9600));
+        s.set_hush(true);
+        let mut fade=vec![0.0;24960];assert_eq!(s.read(&mut fade),Some(24960));
+        assert!((fade[0]-0.25).abs()<0.001);
+        assert!((fade[9792]-0.125).abs()<0.003);
+        assert!(fade[24958].abs()<0.001);
+        s.set_hush(false);
+        assert_eq!(s.read(&mut fade),Some(24960));
+        assert!(fade[0].abs()<0.001);
+        assert!((fade[9792]-0.125).abs()<0.003);
+        assert!((fade[24958]-0.25).abs()<0.001);
     }
     #[test]fn native_tempo_control_and_song_clock(){
         let mut s=Session::new(48000).unwrap();

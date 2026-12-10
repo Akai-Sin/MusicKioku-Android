@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -37,6 +38,9 @@ class PlaybackService : MediaSessionService() {
     private lateinit var usbMixer: UsbMixerPreference
     private val outputScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var crossfade: LocalCrossfade? = null
+    private val preloadMemory=PreloadMemory()
+    private lateinit var preloadFactory:PreloadSourceFactory
+    private var preloader:NextTrackPreloader?=null
     private lateinit var modeSettings: OutputModeSettings
     private var activeMode=OutputMode.DSP
     private var activeBuffer=BufferProfile.BALANCED
@@ -95,7 +99,8 @@ class PlaybackService : MediaSessionService() {
             .setBufferDurationsMs(buffer.minMs,buffer.maxMs,buffer.startMs,buffer.rebufferMs)
             .setTargetBufferBytes(buffer.targetBytes)
             .setPrioritizeTimeOverSizeThresholds(false).build()
-        return ExoPlayer.Builder(this, renderers).setLoadControl(loadControl).build().apply {
+        return ExoPlayer.Builder(this, renderers).setLoadControl(loadControl)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(preloadFactory)).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
@@ -111,11 +116,12 @@ class PlaybackService : MediaSessionService() {
     }
     private fun attach(player:ExoPlayer){
         trackTelemetry=AudioTrackTelemetry().also{player.addAnalyticsListener(it)}
+        preloader=NextTrackPreloader(this,player,activeBuffer,preloadMemory)
         equalizer.setBypass(!activeMode.usesEffects)
         player.addListener(listener)
         player.addListener(audioSessionListener)
         equalizer.refresh(player.audioSessionId)
-        if(activeMode.usesEffects) crossfade=LocalCrossfade(this,player,analysisTap,primaryBass)
+        if(activeMode.usesEffects) crossfade=LocalCrossfade(this,player,analysisTap,primaryBass,preloadFactory)
         else {
             DspStatus.publish("Bypassed in Hi-Res mode.")
             CrossfadeStatus.publish("Bypassed in Hi-Res mode.")
@@ -154,6 +160,7 @@ class PlaybackService : MediaSessionService() {
             next.playbackParameters=PlaybackParameters(parameters.first,parameters.second)
             // Never raise user volume or auto-start a stream when changing mode.
             crossfade?.close();crossfade=null
+            preloader?.close();preloader=null
             next.volume=old.volume
             next.playWhenReady=false
             old.removeListener(listener);old.removeListener(audioSessionListener)
@@ -181,6 +188,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
+        preloadFactory=PreloadSourceFactory(this,preloadMemory)
         outputMonitor = AudioOutputMonitor(this)
         UsbMixerStatus.select(null)
         usbMixer=UsbMixerPreference(this)
@@ -242,6 +250,7 @@ class PlaybackService : MediaSessionService() {
         modeSettings.prefs.unregisterOnSharedPreferenceChangeListener(modeListener)
         crossfade?.close()
         crossfade = null
+        preloader?.close();preloader=null
         equalizer.close()
         session?.let {
             val player=it.player

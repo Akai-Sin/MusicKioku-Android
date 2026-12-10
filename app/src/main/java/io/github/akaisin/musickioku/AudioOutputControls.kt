@@ -47,6 +47,9 @@ fun AudioOutputControls(){
     val mode by OutputModeStatus.state.collectAsState()
     val selected by UsbMixerStatus.request.collectAsState()
     val track by AudioTrackStatus.state.collectAsState()
+    val preload by PreloadStatus.state.collectAsState()
+    val preloadSettings=remember(context){PreloadSettings(context)}
+    var preloadEnabled by remember(preloadSettings){mutableStateOf(preloadSettings.enabled())}
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         AudioOutputSummary()
         Text("Playback mode",fontWeight=FontWeight.Bold)
@@ -74,6 +77,16 @@ fun AudioOutputControls(){
         mode.activeBuffer?.let{active->
             if(AudioTrackMath.recommended(active,track.underruns)!=null)Text("Repeated AudioTrack underruns. Try Deep buffer; underruns can also be caused by device or CPU issues.",style=MaterialTheme.typography.bodySmall)
         }
+        Text("Next-track preload",fontWeight=FontWeight.Bold)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text("Preload local files into RAM")
+                Text("Optional; only supported local files with known size.",style=MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked=preloadEnabled,onCheckedChange={preloadEnabled=it;preloadSettings.save(it)})
+        }
+        Text(preload.message + if(preload.bytes>0)" · ${preload.bytes/1024} KiB" else "",style=MaterialTheme.typography.bodySmall)
+        Text("Per-file limit: ${preload.limit/PreloadPolicy.MIB} MiB; shared snapshot budget 32 MiB. No disk cache.",style=MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick={show=true}){Text("Output devices & USB DAC")}
     }
     if(show)AlertDialog(onDismissRequest={show=false},title={Text("Audio output capabilities")},text={

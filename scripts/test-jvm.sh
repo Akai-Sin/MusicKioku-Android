@@ -50,3 +50,6 @@ java -jar "$work/usb.jar"
 
 kotlinc "$src/AudioOutputMath.kt" "$src/OutputMode.kt" "$src/BufferProfile.kt" scripts/BufferProfileTest.kt -include-runtime -d "$work/buffer.jar"
 java -jar "$work/buffer.jar"
+
+kotlinc "$src/AudioOutputMath.kt" "$src/OutputMode.kt" "$src/BufferProfile.kt" "$src/PreloadMemory.kt" scripts/PreloadTest.kt -include-runtime -d "$work/preload.jar"
+java -jar "$work/preload.jar"

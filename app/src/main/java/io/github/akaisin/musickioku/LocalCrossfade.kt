@@ -11,6 +11,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -34,7 +35,7 @@ object CrossfadeStatus {
 /** Experimental local-file overlap. The primary player remains the MediaSession owner.
  * All player operations run on the service's main looper. No stream URLs are resolved. */
 @UnstableApi
-class LocalCrossfade(private val context:Context, private val primary:ExoPlayer, private val analysisTap:MixAnalysisTap, private val primaryBass:BassSwapProcessor) {
+class LocalCrossfade(private val context:Context, private val primary:ExoPlayer, private val analysisTap:MixAnalysisTap, private val primaryBass:BassSwapProcessor, private val preloadFactory:PreloadSourceFactory) {
     private val handler=Handler(Looper.getMainLooper())
     private val settings=CrossfadeSettings(context)
     private val eq=EqSettings(context)
@@ -221,7 +222,8 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
                         .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                         .setAudioProcessors(arrayOf<AudioProcessor>(bass)).build()
             }
-            val s=ExoPlayer.Builder(context,renderers).build()
+            val s=ExoPlayer.Builder(context,renderers)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(preloadFactory)).build()
             shadow=s
             s.setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),false)

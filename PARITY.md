@@ -32,4 +32,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Seek fade | Original Meter SeekTail and 10 ms replacement-decoder overlap plus generation-checked JNI primitive (CI pending) | Worker command integration, sink flush/rebase, in-place seek dispatch, device validation |
 
-| Seek | PC SeekTail replacement CI 48599583502 passed; internal seek mailbox, sink flush and generation clock rebase (CI pending) | Device verification, near-EOF/overlapping handoff recovery, manual transition and service activation |
+| Seek | PC SeekTail replacement CI 48599583502 passed; internal seek mailbox, sink flush and generation clock rebase (CI 48603317609 passed) | Device verification, near-EOF/overlapping handoff recovery, manual transition and service activation |
+
+| Manual track transition | Internal worker mailbox, PC-style fade/quick cut, retained or flushed AudioTrack buffer and heard-generation handoff (CI pending) | Older outgoing PC multi-source quick ramp, manual lead probe, source fallback and device/service verification |

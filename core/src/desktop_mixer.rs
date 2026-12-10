@@ -318,16 +318,21 @@ impl DesktopMixer{
     /// is the desktop Tempo clock. Control and pull are serialized by &mut self.
     pub fn start<S:Source+Send+'static>(&mut self,source:S,at:Duration,
         fade_ms:u32,automix:bool,hold:bool,level:Normalize,loudness_db:Option<f32>)->Option<Arc<AtomicU64>>{
-        self.install(source,at,fade_ms,automix,hold,level,loudness_db,QUICK_FADE_MS)
+        self.install(source,at,fade_ms,automix,hold,level,loudness_db,QUICK_FADE_MS,true)
     }
     /// PC put_in: a replacement decoder crossfades for 10 ms while playing;
     /// a paused replacement does not overlap. No platform sink reset here.
     pub(crate) fn replace_for_seek<S:Source+Send+'static>(&mut self,source:S,at:Duration,
         playing:bool,level:Normalize,loudness_db:Option<f32>)->Option<Arc<AtomicU64>>{
-        self.install(source,at,if playing{SEEK_FADE_MS}else{0},false,false,level,loudness_db,SEEK_FADE_MS)
+        self.install(source,at,if playing{SEEK_FADE_MS}else{0},false,false,level,loudness_db,SEEK_FADE_MS,true)
+    }
+    /// PC skip during an overlap: short outgoing fade, incoming at full gain.
+    pub(crate) fn manual_start<S:Source+Send+'static>(&mut self,source:S,at:Duration,
+        fade_ms:u32,automix:bool,hold:bool,quick:bool)->Option<Arc<AtomicU64>>{
+        self.install(source,at,fade_ms,automix,hold,Normalize::Off,None,QUICK_FADE_MS,!quick)
     }
     fn install<S:Source+Send+'static>(&mut self,source:S,at:Duration,
-        fade_ms:u32,automix:bool,hold:bool,level:Normalize,loudness_db:Option<f32>,minimum:u32)->Option<Arc<AtomicU64>>{
+        fade_ms:u32,automix:bool,hold:bool,level:Normalize,loudness_db:Option<f32>,minimum:u32,fade_in:bool)->Option<Arc<AtomicU64>>{
         if !(1..=8).contains(&source.channels().get())||!(8000..=192000).contains(&source.sample_rate().get()){return None;}
         if let Some(old)=self.outgoing.take(){old.stop();}
         let mut fade=0;
@@ -339,7 +344,7 @@ impl DesktopMixer{
         let clock=Arc::new(AtomicU64::new(0));
         let tempo=Tempo::new(source,self.speed.clone(),at,clock.clone());
         let control=Arc::new(MeterControl::new(normalization_gain(level,loudness_db,false)));
-        self.mixer.add(Meter::new(tempo,control.clone(),fade,automix));
+        self.mixer.add(Meter::new(tempo,control.clone(),if fade_in{fade}else{0},automix));
         self.current=Some(control);
         Some(clock)
     }

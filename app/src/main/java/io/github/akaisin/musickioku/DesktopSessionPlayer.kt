@@ -262,11 +262,26 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         queue.move(fromIndex,toIndex,newIndex);refreshNext();return done()
     }
     override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*>{
-        val old=queue.current?.uid;queue.remove(fromIndex,toIndex);changedSelection(old);return done()
+        engine.cancelManual();val old=queue.current?.uid;queue.remove(fromIndex,toIndex);changedSelection(old);return done()
     }
     override fun handleSeek(mediaItemIndex:Int,positionMs:Long,seekCommand:Int):ListenableFuture<*>{
         if(mediaItemIndex !in queue.items.indices)return done()
         val old=queue.current?.uid
+        val selected=queue.items[mediaItemIndex]
+        val selectedUri=selected.item.localConfiguration?.uri
+        // Explicit cross-track selection is committed by the output worker.
+        // Do not change queue metadata before the decoder has opened.
+        if(old!=null&&old!=selected.uid&&selectedUri!=null&&active!=null){
+            val config=fadeSettings.load()
+            val analysis=cueAnalysis
+            val base=if(config.automix)analysis?.fadeMs?:if(config.enabled)config.durationMs.toInt()else 6000
+                else if(config.enabled)config.durationMs.toInt()else 0
+            val fade=ManualFadePlanner.plan(base,config.automix,duration,pos,params.speed,
+                analysis?.silenceMs?:0L,analysis?.naturalFadeMs?:0L)
+            if(engine.manualLocal(selectedUri,selected.uid,positionMs.coerceAtLeast(0),fade)){
+                clearCue();engine.offerNext(null);return done()
+            }
+        }
         queue.select(mediaItemIndex)
         if(old!=queue.current?.uid)duration=0
         val target=positionMs.coerceAtLeast(0).let{if(duration>0)it.coerceAtMost((duration-1).coerceAtLeast(0))else it}

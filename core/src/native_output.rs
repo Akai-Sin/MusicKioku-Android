@@ -40,13 +40,13 @@ struct Session{
     mixer:DesktopMixer,rate:u32,started:bool,eof:bool,had_pcm:bool,
     drain_frames:usize,failed:Arc<AtomicBool>,clock:Option<Arc<AtomicU64>>,
     outgoing_failed:Option<Arc<AtomicBool>>,next:Option<NextSource>,source_ended:bool,
-    generation:u64,rendered_frames:u64,transition_frame:u64,
+    generation:u64,rendered_frames:u64,transition_frame:u64,overlap_until:u64,
 }
 impl Session{
     fn new(rate:u32)->Option<Self>{
         Some(Self{mixer:DesktopMixer::new(rate)?,rate,started:false,eof:false,had_pcm:false,
             drain_frames:0,failed:Arc::new(AtomicBool::new(false)),clock:None,
-            outgoing_failed:None,next:None,source_ended:false,generation:0,rendered_frames:0,transition_frame:0})
+            outgoing_failed:None,next:None,source_ended:false,generation:0,rendered_frames:0,transition_frame:0,overlap_until:0})
     }
     fn start<S:Source+Send+'static>(&mut self,source:S,at:Duration)->bool{
         if self.started{return false;}
@@ -66,7 +66,26 @@ impl Session{
         self.outgoing_failed=if playing{Some(self.failed.clone())}else{None};
         self.failed=failed;self.clock=Some(clock);
         self.generation+=1;self.transition_frame=self.rendered_frames;
+        self.overlap_until=self.rendered_frames+if playing{self.rate as u64*10/1000}else{0};
         true
+    }
+    /// Commit only after a new decoder is available. Return whether old sink
+    /// PCM may be retained. Keep at most two native sources (older fade ends).
+    fn replace_for_manual<S:Source+Send+'static>(&mut self,expected:u64,source:S,at:Duration,
+        failed:Arc<AtomicBool>,playing:bool,fade_ms:u32,automix:bool,hold:bool,force_quick:bool)->Option<bool>{
+        if !self.started||self.generation!=expected||failed.load(Ordering::Relaxed)||
+            fade_ms>12000||(fade_ms!=0&&fade_ms<40){return None;}
+        let available=!self.eof&&!self.source_ended;
+        let quick=playing&&available&&(force_quick||self.rendered_frames<self.overlap_until);
+        let fade=if !playing||!available{0}else if quick{40}else{fade_ms};
+        let clock=self.mixer.manual_start(source,at,fade,automix&&!quick,hold&&!quick,quick)?;
+        self.next=None;
+        self.outgoing_failed=if fade>0{Some(self.failed.clone())}else{None};
+        self.failed=failed;self.clock=Some(clock);
+        self.eof=false;self.source_ended=false;self.drain_frames=0;
+        self.generation+=1;self.transition_frame=self.rendered_frames;
+        self.overlap_until=self.rendered_frames+self.rate as u64*fade as u64/1000;
+        Some(fade>0&&!quick)
     }
     fn set_tempo(&self,speed:f32,keep_pitch:bool,semitones:i32)->bool{
         if !speed.is_finite()||!(0.5..=2.0).contains(&speed)||!(-12..=12).contains(&semitones){return false;}
@@ -104,6 +123,7 @@ impl Session{
         self.failed=next.failed;
         self.clock=Some(clock);self.source_ended=false;self.generation+=1;
         self.transition_frame=self.rendered_frames;
+        self.overlap_until=self.rendered_frames+self.rate as u64*fade as u64/1000;
         true
     }
     fn read(&mut self,out:&mut [f32])->Option<usize>{
@@ -270,6 +290,25 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_re
         })
     })).unwrap_or(-1)
 }
+// Positive result packs duration_ms * 2 + retain-buffer flag; -1 is failure.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_replaceManualLocal(
+    _env:JNIEnv,_obj:JObject,expected:jlong,fd:jint,start:jlong,len:jlong,at_ms:jlong,
+    playing:jboolean,fade_ms:jint,automix:jboolean,hold:jboolean,force_quick:jboolean)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        if expected<=0||!(0..=12000).contains(&fade_ms)||(fade_ms>0&&fade_ms<40){return -1;}
+        SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            let Some(s)=slot.as_mut()else{return -1;};
+            if !s.started||s.generation!=expected as u64{return -1;}
+            let failed=Arc::new(AtomicBool::new(false));
+            let Some((decoder,at,duration))=open_local(fd,start,len,at_ms,failed.clone())else{return -1;};
+            let Some(keep)=s.replace_for_manual(expected as u64,decoder,at,failed,playing!=0,
+                fade_ms as u32,automix!=0,hold!=0,force_quick!=0)else{return -1;};
+            duration.as_millis() as i64*2+if keep{1}else{0}
+        })
+    })).unwrap_or(-1)
+}
 // All controls run on the same thread as render, never on the UI thread.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_setHush(
@@ -400,6 +439,33 @@ mod tests{
         assert_eq!(s.transition_frame,4800);
         assert!((overlap[48192]-0.4).abs()<0.003);
         assert!((overlap[119999]-0.6).abs()<1e-5);
+    }
+    #[test]fn manual_crossfade_and_quick_skip_share_one_mixer(){
+        let mut s=Session::new(48000).unwrap();
+        assert!(s.start(source(vec![0.1;192000]),Duration::ZERO));
+        let mut out=vec![0.0;9600];assert_eq!(s.read(&mut out),Some(9600));
+        let fresh=||Arc::new(AtomicBool::new(false));
+        assert!(s.queue_next(1,next(vec![0.3;192000],0,0)));
+        assert_eq!(s.replace_for_manual(2,source(vec![0.2;192000]),Duration::ZERO,fresh(),true,1000,false,false,false),None);
+        assert!(s.next.is_some());assert_eq!(s.generation,1);
+        assert_eq!(s.replace_for_manual(1,source(vec![0.2;192000]),Duration::ZERO,fresh(),true,1000,false,false,false),Some(true));
+        assert!(s.next.is_none());assert_eq!(s.generation,2);
+        assert_eq!(s.read(&mut out),Some(9600));
+        assert_eq!(s.replace_for_manual(2,source(vec![0.4;192000]),Duration::ZERO,fresh(),true,1000,false,false,false),Some(false));
+        assert_eq!(s.generation,3);
+        assert_eq!(s.read(&mut out),Some(9600));
+        assert!(out[400]>=0.399);
+        assert!((out[9599]-0.4).abs()<0.001);
+    }
+    #[test]fn manual_paused_and_disabled_fade_do_not_overlap(){
+        let mut s=Session::new(48000).unwrap();
+        assert!(s.start(source(vec![0.1;192000]),Duration::ZERO));
+        let mut out=vec![0.0;4096];assert_eq!(s.read(&mut out),Some(4096));
+        let fresh=||Arc::new(AtomicBool::new(false));
+        assert_eq!(s.replace_for_manual(1,source(vec![0.25;192000]),Duration::ZERO,fresh(),false,6000,true,true,false),Some(false));
+        assert_eq!(s.read(&mut out),Some(4096));assert!((out[4095]-0.25).abs()<0.001);
+        assert_eq!(s.replace_for_manual(2,source(vec![0.5;192000]),Duration::ZERO,fresh(),true,0,false,false,false),Some(false));
+        assert_eq!(s.read(&mut out),Some(4096));assert!((out[4095]-0.5).abs()<0.001);
     }
     #[test]fn replacement_seek_cancels_next_only_on_success(){
         let mut s=Session::new(48000).unwrap();

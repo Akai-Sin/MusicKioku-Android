@@ -17,6 +17,7 @@ internal object NativeMixerTransport {
     // Internal next-source API, invoked on the output worker.
     external fun prepareNextLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,fadeMs:Int,automix:Boolean,hold:Boolean,triggerMs:Long):Long
     external fun clearNext(expected:Long):Boolean
+    external fun replaceManualLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,playing:Boolean,fadeMs:Int,automix:Boolean,hold:Boolean,forceQuick:Boolean):Long
     external fun generation():Long
     external fun transitionFrame():Long
     external fun setTempo(speed:Float,keepPitch:Boolean,semitones:Int):Boolean
@@ -42,7 +43,7 @@ internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
-        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
@@ -161,7 +162,39 @@ internal object DesktopAudioTrackOutput {
                 }
                 return n
             }
+            fun manualControl(request:ManualMailbox.Request<Uri>):PcmOutputPump.Control{
+                if(request.source.scheme!="content"||request.source.authority !in setOf(
+                        "media","com.android.providers.media.documents","com.android.externalstorage.documents"))return PcmOutputPump.Control.NONE
+                val playing=!paused()
+                val packed=try{
+                    context.contentResolver.openAssetFileDescriptor(request.source,"r")?.use{
+                        if(it.length<=0L||it.startOffset<0L)-1L
+                        else NativeMixerTransport.replaceManualLocal(generation,it.parcelFileDescriptor.fd,it.startOffset,it.length,
+                            request.atMs,playing,request.fade.ms,request.fade.auto,request.fade.hold,generation!=heard.generation)
+                    }?:-1L
+                }catch(_:Exception){-1L}
+                if(packed<=0)return PcmOutputPump.Control.NONE
+                val length=packed/2
+                val keep=packed%2==1L
+                val g=NativeMixerTransport.generation()
+                val frame=NativeMixerTransport.transitionFrame()
+                if(g!=generation+1||frame<nativeOrigin)return PcmOutputPump.Control.ERROR
+                generation=g;sourceDuration=length;currentUri=request.source
+                prepared=null;attempted=null;hushed=false
+                if(!NativeMixerTransport.setHush(false))return PcmOutputPump.Control.ERROR
+                if(keep){
+                    if(!clock.begin(g,request.uid,length,frame-nativeOrigin,request.atMs))return PcmOutputPump.Control.ERROR
+                    return PcmOutputPump.Control.NONE
+                }
+                // Cut/paused/rapid skip: discard old buffer and publish a new
+                // clock, including when a previous handoff was rendered ahead.
+                track.pause();track.flush();nativeOrigin=frame
+                clock=HandoffClock(request.uid,request.atMs,length,(rate*2/1000).coerceAtLeast(2),g)
+                heard=clock.heard(0);isPaused=paused();onState(isPaused,heard)
+                return PcmOutputPump.Control.RESET
+            }
             fun seekControl():PcmOutputPump.Control{
+                manualRequest()?.let{return manualControl(it)}
                 val request=seekRequest()?:return PcmOutputPump.Control.NONE
                 // Never apply a seek to an already-rendered different song.
                 if(request.uid!=heard.uid||request.generation!=heard.generation||

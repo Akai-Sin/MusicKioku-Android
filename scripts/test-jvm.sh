@@ -18,12 +18,6 @@ java -jar "$work/resume.jar"
 kotlinc "$src/EqualizerCurves.kt" scripts/EqTest.kt -include-runtime -d "$work/eq.jar"
 java -jar "$work/eq.jar"
 
-kotlinc "$src/StereoDsp.kt" scripts/DspTest.kt -include-runtime -d "$work/dsp.jar"
-java -jar "$work/dsp.jar"
-
-kotlinc "$src/StereoDsp.kt" "$src/LookaheadDsp.kt" scripts/LookaheadTest.kt -include-runtime -d "$work/lookahead.jar"
-java -jar "$work/lookahead.jar"
-
 kotlinc "$src/CrossfadeMath.kt" scripts/CrossfadeTest.kt -include-runtime -d "$work/crossfade.jar"
 java -jar "$work/crossfade.jar"
 

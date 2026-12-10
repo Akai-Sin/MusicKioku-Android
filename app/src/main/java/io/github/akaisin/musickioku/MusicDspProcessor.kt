@@ -11,97 +11,128 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 object DspStatus {
-    private val mutable = MutableStateFlow("Waiting for decoded PCM.")
-    val state = mutable.asStateFlow()
-    internal fun publish(value: String) { mutable.value=value }
+    private val mutable=MutableStateFlow("Waiting for decoded PCM.")
+    val state=mutable.asStateFlow()
+    internal fun publish(value:String){mutable.value=value}
 }
-class DspSettings(context: Context) {
+data class DesktopDspSettings(val limiter:Boolean=false,val crossfeed:Int=0,val mono:Boolean=false,
+    val balance:Int=0,val reverb:Int=0,val room:Int=0){
+    val bypass get()=!limiter&&crossfeed==0&&!mono&&balance==0&&reverb==0
+}
+class DspSettings(context:Context){
     internal val prefs=context.applicationContext.getSharedPreferences("pcm_dsp",Context.MODE_PRIVATE)
-    fun load()=DspConfig(prefs.getBoolean("limiter",false),prefs.getFloat("preamp",0f),prefs.getFloat("balance",0f)).safe()
-    fun save(value: DspConfig) {
-        val v=value.safe()
-        prefs.edit().putBoolean("limiter",v.limiter).putFloat("preamp",v.preampDb).putFloat("balance",v.balance).apply()
+    fun load():DesktopDspSettings{
+        // Preserve prior balance value; the Android-only preamp is intentionally retired.
+        val balance=if(prefs.contains("balance_pc"))prefs.getInt("balance_pc",0)
+            else (prefs.getFloat("balance",0f).takeIf{it.isFinite()}?.coerceIn(-1f,1f)?.times(100)?:0f).roundToInt()
+        return DesktopDspSettings(prefs.getBoolean("limiter",false),prefs.getInt("crossfeed",0).coerceIn(0,3),
+            prefs.getBoolean("mono",false),balance.coerceIn(-100,100),prefs.getInt("reverb",0).coerceIn(0,100),
+            prefs.getInt("room",0).coerceIn(0,2))
+    }
+    fun save(v:DesktopDspSettings){
+        prefs.edit().putBoolean("limiter",v.limiter).putInt("crossfeed",v.crossfeed.coerceIn(0,3))
+            .putBoolean("mono",v.mono).putInt("balance_pc",v.balance.coerceIn(-100,100))
+            .putInt("reverb",v.reverb.coerceIn(0,100)).putInt("room",v.room.coerceIn(0,2)).apply()
     }
 }
+private data class Snapshot(val eq:EqConfig,val dsp:DesktopDspSettings)
 
-/** Media3 PCM16 stereo processing; unsupported channel layouts are passed through. */
+/** PCM16 adapter. Desktop EQ -> reverb -> stereo -> limiter. No Android AudioEffect EQ.
+ * Suppress leading lookahead zeros and drain pending samples at EOS to retain frame count. */
 @UnstableApi
-class MusicDspProcessor(context: Context, private val analysisTap:MixAnalysisTap): BaseAudioProcessor() {
+class MusicDspProcessor(context:Context,private val analysisTap:MixAnalysisTap):BaseAudioProcessor(){
     private val store=DspSettings(context)
-    private val config=AtomicReference(store.load())
-    private val listener=SharedPreferences.OnSharedPreferenceChangeListener { _,_ -> config.set(store.load()) }
-    private var engine=StereoDsp(48000)
-    private var lookahead=LookaheadDsp(48000)
-    private var stereo=false
-    init { store.prefs.registerOnSharedPreferenceChangeListener(listener) }
-
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat =
-        if(inputAudioFormat.encoding==C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount==2) inputAudioFormat
-        else AudioProcessor.AudioFormat.NOT_SET
-
-    override fun onFlush() {
-        stereo=inputAudioFormat.encoding==C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount==2
-        engine=StereoDsp(inputAudioFormat.sampleRate.coerceAtLeast(1))
-        lookahead=LookaheadDsp(inputAudioFormat.sampleRate)
-        analysisTap.flush(inputAudioFormat.sampleRate)
-        DspStatus.publish(if(stereo) "Stereo PCM16 pipeline ready." else "DSP bypassed: unsupported PCM format.")
+    private val eq=EqSettings(context)
+    private val config=AtomicReference(Snapshot(eq.load(),store.load()))
+    private val listener=SharedPreferences.OnSharedPreferenceChangeListener{_,_->config.set(Snapshot(eq.load(),store.load()))}
+    private var id=0L
+    private var applied:Snapshot?=null
+    private var delay=0
+    private var discard=0
+    private var pending=0
+    private val samples=ShortArray(4096)
+    init{store.prefs.registerOnSharedPreferenceChangeListener(listener);eq.prefs.registerOnSharedPreferenceChangeListener(listener)}
+    override fun onConfigure(inputAudioFormat:AudioProcessor.AudioFormat):AudioProcessor.AudioFormat =
+        if(inputAudioFormat.encoding==C.ENCODING_PCM_16BIT&&inputAudioFormat.channelCount==2&&
+            inputAudioFormat.sampleRate in 8000..192000)inputAudioFormat else AudioProcessor.AudioFormat.NOT_SET
+    private fun destroy(){
+        if(id!=0L)runCatching{NativeDesktopDsp.destroy(id)}
+        id=0L;applied=null;pending=0;discard=0
     }
-    private fun drain(out: ByteBuffer) {
-        while(lookahead.pop()) {
-            out.putShort(lookahead.left.toShort())
-            out.putShort(lookahead.right.toShort())
+    override fun onFlush(){
+        destroy()
+        val rate=inputAudioFormat.sampleRate
+        analysisTap.flush(rate)
+        if(NativeCore.available&&inputAudioFormat.encoding==C.ENCODING_PCM_16BIT&&inputAudioFormat.channelCount==2&&rate in 8000..192000){
+            id=runCatching{NativeDesktopDsp.create(rate)}.getOrDefault(0L)
         }
-        lookahead.reset()
+        delay=maxOf(2,rate.coerceIn(8000,192000)*2/1000)
+        discard=delay
+        DspStatus.publish(if(id!=0L)"Desktop Rust DSP ready." else "DSP bypassed: native engine or PCM format unavailable.")
+        EqualizerStatus.publish(EqStatus(if(id!=0L)"Desktop Rust EQ ready." else "Rust EQ unavailable."))
     }
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        if(stereo)analysisTap.observe(inputBuffer)
+    private fun update():Boolean{
+        val s=config.get()
+        if(s==applied)return true
+        val e=s.eq;val d=s.dsp
+        val ok=runCatching{NativeDesktopDsp.configure(id,e.enabled,e.gains.toFloatArray(),e.noClip,d.limiter,
+            d.crossfeed,d.mono,d.balance,d.reverb,d.room)}.getOrDefault(false)
+        if(ok){
+            applied=s
+            EqualizerStatus.publish(EqStatus(if(e.enabled)"Active — desktop Rust 10-band EQ." else "Equalizer disabled.",e.enabled,if(e.enabled)10 else 0))
+            DspStatus.publish("Desktop Rust EQ / reverb / stereo / limiter pipeline.")
+        }
+        return ok
+    }
+    private fun fail(){
+        destroy()
+        EqualizerStatus.publish(EqStatus("Native DSP unavailable; bypassed."))
+        DspStatus.publish("Native DSP unavailable; normal PCM playback.")
+    }
+    override fun queueInput(inputBuffer:ByteBuffer){
         val size=inputBuffer.remaining()
-        val settings=config.get()
-        val out=replaceOutputBuffer(size+lookahead.pendingFrames*4).order(ByteOrder.nativeOrder())
-        if(!stereo || size%4!=0 || !settings.limiter) {
-            // Drain previously accepted frames in order before switching to direct PCM.
-            drain(out)
-            engine.configure(settings.copy(limiter=false))
-            if(!stereo || size%4!=0 || settings.bypass) {
+        val out=replaceOutputBuffer(size).order(ByteOrder.nativeOrder())
+        if(size%4!=0||id==0L||!update()){
+            if(id!=0L)fail()
+            out.put(inputBuffer);out.flip();return
+        }
+        analysisTap.observe(inputBuffer)
+        inputBuffer.order(ByteOrder.nativeOrder())
+        while(inputBuffer.remaining()>=4){
+            val n=minOf(samples.size,inputBuffer.remaining()/2)
+            for(i in 0 until n)samples[i]=inputBuffer.short
+            if(id==0L||!runCatching{NativeDesktopDsp.process(id,samples,n,false)}.getOrDefault(false)){
+                fail()
+                for(i in 0 until n)out.putShort(samples[i])
                 out.put(inputBuffer)
-                engine.reset()
-                DspStatus.publish(if(!stereo || size%4!=0) "DSP bypassed: unsupported PCM buffer." else "DSP bypassed: neutral settings.")
-            } else {
-                inputBuffer.order(ByteOrder.nativeOrder())
-                while(inputBuffer.remaining()>=4) {
-                    engine.process(inputBuffer.short.toInt(),inputBuffer.short.toInt())
-                    out.putShort(engine.left.toShort());out.putShort(engine.right.toShort())
-                }
-                DspStatus.publish("Stereo PCM16 preamp / balance active.")
+                break
             }
-        } else {
-            lookahead.configure(settings)
-            inputBuffer.order(ByteOrder.nativeOrder())
-            while(inputBuffer.remaining()>=4) {
-                if(lookahead.push(inputBuffer.short.toInt(),inputBuffer.short.toInt())) {
-                    out.putShort(lookahead.left.toShort());out.putShort(lookahead.right.toShort())
-                }
-            }
-            DspStatus.publish("Stereo PCM16 limiter active — 2 ms lookahead.")
+            val frames=n/2
+            val skip=minOf(discard,frames)
+            discard-=skip
+            pending=minOf(delay,pending+frames)
+            for(i in skip*2 until n)out.putShort(samples[i])
         }
         out.flip()
     }
-    override fun onQueueEndOfStream() {
-        val out=replaceOutputBuffer(lookahead.pendingFrames*4).order(ByteOrder.nativeOrder())
-        drain(out)
-        out.flip()
+    override fun onQueueEndOfStream(){
+        // If shorter than lookahead, skip remaining leading zeros during drain.
+        val out=replaceOutputBuffer(pending*4).order(ByteOrder.nativeOrder())
+        if(id!=0L&&pending>0){
+            var framesLeft=delay
+            while(framesLeft>0){
+                val frames=minOf(framesLeft,samples.size/2)
+                if(!runCatching{NativeDesktopDsp.process(id,samples,frames*2,true)}.getOrDefault(false)){fail();break}
+                val skip=minOf(discard,frames);discard-=skip
+                for(i in skip*2 until frames*2)out.putShort(samples[i])
+                framesLeft-=frames
+            }
+        }
+        pending=0;out.flip()
     }
-    override fun onReset() {
-        stereo=false
-        analysisTap.invalidate()
-        engine.reset()
-        lookahead.reset()
-        DspStatus.publish("Waiting for decoded PCM.")
-    }
-    fun close() {
-        store.prefs.unregisterOnSharedPreferenceChangeListener(listener)
-        DspStatus.publish("Waiting for decoded PCM.")
-    }
+    override fun onReset(){destroy();analysisTap.invalidate();DspStatus.publish("Waiting for decoded PCM.");EqualizerStatus.publish(EqStatus())}
+    fun close(){store.prefs.unregisterOnSharedPreferenceChangeListener(listener);eq.prefs.unregisterOnSharedPreferenceChangeListener(listener);destroy()}
 }

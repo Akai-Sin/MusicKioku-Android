@@ -25,6 +25,10 @@ fun EqualizerSettings() {
         }
         Text(status.text,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment=Alignment.CenterVertically){
+            Text("Prevent clipping",modifier=Modifier.weight(1f))
+            Switch(checked=config.noClip,onCheckedChange={update(config.copy(noClip=it))})
+        }
+        Row(verticalAlignment=Alignment.CenterVertically){
             Box{
                 OutlinedButton(onClick={menu=true}){Text(EqualizerCurves.presetName(config.gains))}
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
@@ -45,7 +49,7 @@ fun EqualizerSettings() {
                 Text("${config.gains[i]} dB",modifier=Modifier.width(72.dp))
             }
         }
-        Text("Desktop preset curves are mapped to the available Android audio-effect bands with cut-only headroom. This is not the desktop Rust EQ or verified bit-perfect output.",
+        Text("Original desktop Rust 10-band EQ and no-clip algorithm through the Android PCM adapter.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

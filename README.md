@@ -1,4 +1,7 @@
-# MusicKioku Android — source preview / bản mã nguồn đang phát triển
+# MusicKioku Android
+
+**Desktop-first rewrite in progress.** See [DESKTOP_PORT.md](DESKTOP_PORT.md) for the canonical desktop revision and migration rules. Previous Android implementations described below are historical and may be replaced by upstream Rust code.
+
 
 **Bản Android đang phát triển, chưa ngang tính năng PC. APK debug đầu tiên đã build và xác minh chữ ký trong [GitHub Actions](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48467767767); chưa kiểm thử trên emulator hoặc điện thoại.**
 
@@ -115,3 +118,7 @@ Primary-player Media3 1.5.1 analytics report AudioTrack initialization/release p
 ## Next-track preload phase 1
 
 Opt-in RAM-only whole-file preload for Android local media/external-storage document providers. During stable playback, within 45 seconds of the end and with at least eight seconds of current media buffered (or the remaining duration if shorter), one worker reads the next known-size file into an immutable byte snapshot. Responsive/Balanced/Deep per-file targets are 8/16/32 MiB, with 8 MiB on low-RAM devices; the shared snapshot/reservation budget is 32 MiB, not the total app RAM limit. Unknown/oversized/truncated/changed-length files, remote providers, and failed reads fall back to ordinary Media3 playback. Both primary and shadow progressive sources can consume a complete snapshot via ByteArrayDataSource; no promise if Media3 already opened the source. Leases preserve existing readers while invalidation removes future hits. Queue changes, seeks, pause, errors, disable and teardown cancel/invalidate future preloads; cooperative checks cannot interrupt a blocking provider read immediately. No persistent disk cache, credentials, online fetching or partial-file mixing. A same-size source edit after snapshot creation is not detected, so disable preload for externally edited files. Tests cover eligibility, exact length and shared snapshot budget. Previous buffer CI 48490102506 passed; new CI and device tests pending.
+
+## Desktop-first rewrite — phase 1
+
+Imported five original desktop DSP files without changes (verified by Git blob SHA in CI), and extracted the original pitch and AutoMix functions. The Android PCM16 stereo processor calls Rust through JNI, in the original Bridge order EQ → reverb → stereo → limiter; app-specific preamp and Android session EQ are removed. Retain the desktop no-clip toggle, crossfeed presets, mono, balance, reverb room and amount, limiter. Android adaptation suppresses the limiter's initial delay and drains remaining frames at EOS. Native failure bypasses effects rather than substituting a different algorithm. Spectrum is imported but not active. This is not full desktop parity: PCM16 conversion, stream resets, existing interim dual-player crossfade, decoding, provider integrations and UI still need migration. New CI/device tests pending.

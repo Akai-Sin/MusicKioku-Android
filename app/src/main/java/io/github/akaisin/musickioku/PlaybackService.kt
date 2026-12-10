@@ -30,7 +30,6 @@ import kotlinx.coroutines.flow.collect
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var stateStore: PlaybackStateStore
-    private lateinit var equalizer: SessionEqualizer
     private lateinit var dsp: MusicDspProcessor
     private lateinit var analysisTap: MixAnalysisTap
     private val primaryBass = BassSwapProcessor()
@@ -57,7 +56,6 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             session?.player?.let { player ->
                 save(player)
-                (player as? ExoPlayer)?.let { equalizer.refresh(it.audioSessionId) }
                 outputMonitor.refresh()
                 usbMixer.reconcile()
                 applyRequestedMode()
@@ -107,9 +105,6 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private val audioSessionListener=object:Player.Listener{
-        override fun onAudioSessionIdChanged(audioSessionId:Int){equalizer.refresh(audioSessionId)}
-    }
     private fun detachTelemetry(player:ExoPlayer){
         trackTelemetry?.let{player.removeAnalyticsListener(it);it.close()}
         trackTelemetry=null
@@ -117,13 +112,11 @@ class PlaybackService : MediaSessionService() {
     private fun attach(player:ExoPlayer){
         trackTelemetry=AudioTrackTelemetry().also{player.addAnalyticsListener(it)}
         preloader=NextTrackPreloader(this,player,activeBuffer,preloadMemory)
-        equalizer.setBypass(!activeMode.usesEffects)
         player.addListener(listener)
-        player.addListener(audioSessionListener)
-        equalizer.refresh(player.audioSessionId)
         if(activeMode.usesEffects) crossfade=LocalCrossfade(this,player,analysisTap,primaryBass,preloadFactory)
         else {
             DspStatus.publish("Bypassed in Hi-Res mode.")
+            EqualizerStatus.publish(EqStatus("Bypassed in Hi-Res mode."))
             CrossfadeStatus.publish("Bypassed in Hi-Res mode.")
             analysisTap.invalidate()
         }
@@ -163,9 +156,8 @@ class PlaybackService : MediaSessionService() {
             preloader?.close();preloader=null
             next.volume=old.volume
             next.playWhenReady=false
-            old.removeListener(listener);old.removeListener(audioSessionListener)
+            old.removeListener(listener)
             detachTelemetry(old)
-            equalizer.setBypass(true)
             try{current.setPlayer(next)}catch(e:Exception){
                 attach(old);throw e
             }
@@ -196,7 +188,6 @@ class PlaybackService : MediaSessionService() {
         modeSettings = OutputModeSettings(this)
         activeMode=modeSettings.load()
         activeBuffer=modeSettings.buffer()
-        equalizer = SessionEqualizer(this)
         analysisTap = MixAnalysisTap(this)
         dsp = MusicDspProcessor(this,analysisTap)
         val player = createPlayer(activeMode,activeBuffer)
@@ -251,11 +242,9 @@ class PlaybackService : MediaSessionService() {
         crossfade?.close()
         crossfade = null
         preloader?.close();preloader=null
-        equalizer.close()
         session?.let {
             val player=it.player
             player.removeListener(listener)
-            player.removeListener(audioSessionListener)
             (player as? ExoPlayer)?.let{detachTelemetry(it)}
             save(player)
             it.release()

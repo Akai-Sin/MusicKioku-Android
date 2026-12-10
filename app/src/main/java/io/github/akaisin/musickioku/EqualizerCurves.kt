@@ -43,5 +43,5 @@ object EqualizerCurves {
         return centersHz.map { ((gainAt(gains,it)-headroom)*100f).roundToInt().coerceIn(minMb,maxMb) }
     }
 }
-data class EqConfig(val enabled: Boolean = false, val gains: List<Float> = List(10){0f})
+data class EqConfig(val enabled: Boolean = false, val gains: List<Float> = List(10){0f}, val noClip:Boolean=true)
 data class EqStatus(val text: String = "Waiting for playback session.", val active: Boolean = false, val bandCount: Int = 0)

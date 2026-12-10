@@ -46,6 +46,8 @@ jobs:
           rustup default stable
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked
+      - name: Verify pinned desktop source blobs
+        run: bash scripts/verify-desktop.sh
       - name: Kotlin JVM checks
         run: |
           command -v kotlinc

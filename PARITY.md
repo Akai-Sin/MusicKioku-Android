@@ -1,4 +1,6 @@
-# Desktop parity checklist
+# Desktop parity — migration status
+
+The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specific design decisions. Source pin: `b5ed57c3ec39a1772886c4705c46daccf5cfff2d`. Build success is not functional parity.
 
 | PC feature | Android source preview | Required before parity |
 |---|---|---|
@@ -8,7 +10,7 @@
 | Speed/pitch | Media3 playback parameters with optional Rust pitch calculation | Compare with desktop algorithms and audio quality |
 | Queue mix | Local-only artist, album and library shuffle | Port diversity/interleave and online recommendation pools, all mix modes, refresh |
 | AutoMix/crossfade | Experimental local two-player crossfade, 1–12 s (CI built); optional live PCM RMS/BPM/decay analysis and Rust JNI duration policy (CI built); optional local intro-silence probe and safer handoff cancellation (CI built); experimental independent 140 Hz bass-swap PCM stages (CI built); optional timestamped local beat-cue estimation and bounded handoff correction (CI built) | Verify estimated beat phase; sample-synchronous mixing, audio route/focus and handoff tests |
-| Bit-perfect and DSP | 10-band desktop curve/preset UI mapped to device-session Android Equalizer (CI built); stereo PCM16 preamp, balance and sample-peak limiter (CI built); 2 ms lookahead with EOS drain (CI built); normal Android mixer, no verified bit-perfect | Android 14+ USB mixer capability reporting (CI built); Hi-Res preferred float sink with app DSP/EQ/crossfade bypass and paused player replacement (CI built); optional exact default USB mixer preference (CI built); actual direct output and bit-perfect verification, reverb/crossfeed |
+| Bit-perfect and DSP | Original pinned Rust EQ, reverb, stereo/crossfeed and limiter via JNI PCM16 stereo adapter (CI pending); spectrum source imported; normal Android mixer, no verified bit-perfect | Android 14+ USB mixer capability reporting (CI built); Hi-Res preferred float sink with app DSP/EQ/crossfade bypass and paused player replacement (CI built); optional exact default USB mixer preference (CI built); actual direct output and bit-perfect verification, reverb/crossfeed |
 | Lossless bridge | Not implemented | Port supported adapters, validated format and lawful download/export, priority and source switching |
 | Adaptive buffer and next-track preload | Three selectable Media3 load-control profiles, underrun-based manual recommendation (CI built); optional whole-file local RAM preload shared by primary and crossfade data sources (CI pending) | Verify preload timing on device; partial/large-file and authorized online preload, source resolver |
 | Lyrics | LRC file import, line sync and user-initiated LRCLIB cached lookup (not runtime-verified) | Provider fallback, word timings, translations/romanization and theme matching |

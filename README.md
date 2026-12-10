@@ -126,3 +126,7 @@ Imported five original desktop DSP files without changes (verified by Git blob S
 ## Desktop-first rewrite — phase 2
 
 The new independent main root CI 48494311188 succeeded. Original desktop tempo.rs, mix.rs, model.rs and locale.rs are imported byte-for-byte and checked in CI, alongside the five previous DSP modules. Use the desktop rodio Source API without playback backend, serde and egui model geometry dependency. The full desktop Tempo and recommendation diversity algorithms compile and run upstream unit tests but are not yet the live Android playback/queue engine. JNI now calls the original BPM estimator with positive amplitude flux from bounded 30-second RMS windows and the original duration policy; no substitute Kotlin BPM/transition policy. The prior recent-fade heuristic and Android-only +/-200 ms beat-phase feature are retired; natural outro is unknown until the real end-of-file decode scan is ported. Existing intro/bass/two-player implementation remains temporary. No PC files or legacy-main changes. New CI and hardware tests pending.
+
+## Repository boundary
+
+MusicKioku PC is the original, read-only reference repository. MusicKioku Android is developed independently on main, always based on PC; no changes of any kind may be made to the PC repository by Android development. Phase 2 CI failed because serde 1.0.229 was yanked; only the Android dependency is pinned to 1.0.228 pending validation.

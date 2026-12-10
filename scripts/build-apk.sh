@@ -9,7 +9,7 @@ signer="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name apksigner 2
 [[ -n "$signer" && -x "$signer" ]] || { echo 'Android build-tools/apksigner required'; exit 1; }
 cargo ndk --version >/dev/null
 (cd core && cargo test && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release)
-gradle --no-daemon :app:assembleDebug
+gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
 "$signer" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
 cp app/build/outputs/apk/debug/app-debug.apk MusicKioku.apk
 printf 'Debug APK: %s/MusicKioku.apk\n' "$PWD"

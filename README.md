@@ -15,7 +15,7 @@ Nguồn desktop: gói YTM RS.zip, snapshot ghi trong ZIP `66bcf848ac3ff9e920714b
 - Playback speed/pitch, JNI tùy chọn (Kotlin fallback), Song Info lấy thông tin track từ Media3 và thời điểm buffer.
 - Bảng màu tĩnh từ 30 preset desktop (accent, nền, màu chữ phụ và bán kính): lưu lựa chọn; chưa port shader, font, hiệu ứng động hoặc bố cục riêng của từng theme. Giữ preset gốc trong `reference/theme-presets/`.
 - Local Mix: cùng nghệ sĩ, cùng album + nghệ sĩ, hoặc shuffle thư viện; tránh trùng ID, giữ bài hiện tại và chỉ thay hàng đợi sau bài đang phát. Không phải AI Mix hoặc đề xuất online. Metadata album được lưu khi import mới.
-- YouTube/Spotify có selector UI nhưng **không có kết nối hoặc đăng nhập**. Không có dữ liệu demo giả, không yêu cầu mật khẩu hoặc cookie.
+- YouTube guest catalog search (experimental, no sign-in); Spotify opens its official search. Neither has native online playback yet. No passwords or imported account cookies.
 
 ## Build thử nghiệm trên máy có SDK
 
@@ -55,3 +55,7 @@ Create/delete named playlists, add library tracks without duplicate IDs, remove 
 ## Playback resumption and stream information
 
 The service checkpoints up to 1,000 queue entries around the current track, position, repeat, shuffle toggle, speed and pitch on playback events and every five seconds. After recreation it restores available library items in a paused/idle state, with no automatic network playback. Press Play to prepare and resume. Missing library items are skipped; if the selected item is missing, the next available item is selected at its start. The exact randomized shuffle order is not persisted. State is stored in app-private preferences, with backup disabled. Queue list updates use timeline/track-change events instead of rebuilding on every 300 ms UI poll. Song Info displays reported bitrate/PCM format where available and track-buffer percentage; this is not hardware output or Bit-Perfect verification. Added 13 pure JVM resume checks; pending new CI and device testing.
+
+## Online catalog foundation
+
+Native first-page guest song search uses YouTube Music's internal metadata endpoint, adapted from desktop search/filter structures. It reads client configuration from the official homepage, does not import account cookies, does not resolve audio streams, and stops on errors rather than bypassing restrictions. Query is sent only on explicit search; results open the official service. This undocumented endpoint can change or be unavailable due to region, consent or server policy; live Android verification is pending. Spotify search currently opens the official Spotify app/site; native account integration is not implemented. Added four parser unit tests (fixture-based); CI now runs :app:testDebugUnitTest before building. Playback resumption was built successfully in run 48475124695.

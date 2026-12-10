@@ -248,7 +248,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                     item { Text("Pitch  $semitones semitones", color=Muted); Slider(value=semitones.toFloat(), onValueChange={semitones=it.toInt(); player?.setPlaybackParameters(PlaybackParameters(speed, NativeCore.pitchRatio(semitones)))}, valueRange=-12f..12f, steps=23) }
                                     item { Text("Audio output", fontWeight=FontWeight.Bold); Text("Media3 / Android system mixer. Bit-perfect output is not implemented or verified.",color=Muted) }
                                     item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
-                                    item { Text("YouTube, Spotify, extensions, AutoMix, EQ, lossless routing and full desktop theme effects are not available in this source preview.",color=Muted) }
+                                    item { Text("YouTube guest metadata search is experimental. Native online playback, Spotify integration, extensions, AutoMix, EQ and lossless routing are not yet available.",color=Muted) }
                                 }
                                 "Now Playing" -> {
                                     Heading("Now Playing")
@@ -371,7 +371,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                 else -> {
                                     Heading(if(workspace=="Local") page else "$workspace $page")
                                     if(workspace!="Local") {
-                                        Text("Online provider is not connected in this preview. No login or streaming requests are made.",color=Muted)
+                                        key(workspace, page) { OnlineWorkspace(workspace, page) }
                                     } else {
                                         OutlinedTextField(search,{search=it},placeholder={Text("Search songs, artists, albums")},singleLine=true,modifier=Modifier.fillMaxWidth())
                                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){ TextButton(onClick={audioPicker.launch(arrayOf("audio/*"))}){Text("+ Import audio")};TextButton(onClick={addUrl=true}){Text("+ HTTPS audio")}}

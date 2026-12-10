@@ -50,4 +50,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Persistent queue | Canonical IDs and validated shuffle permutation in bounded local snapshot, duplicate-slot remapping and missing-file recovery (CI 48639000409 passed) | Real-device process death, legacy shuffle permutation unavailable, queue cap 1,000 |
 
-| Raw PCM bypass | Internal checked native decoder transport, unchanged decoded stereo float samples, native sample rate and exact USB float profile policy (CI pending) | Raw AudioTrack lifecycle, integer precision, profile ownership, actual device bit-perfect verification and service selection |
+| Raw PCM bypass | Internal checked native decoder transport, unchanged decoded stereo float samples, native sample rate and exact USB float profile policy (CI 48641992144 passed) | Raw AudioTrack lifecycle, integer precision, profile ownership, actual device bit-perfect verification and service selection |
+
+| Raw PCM output | Worker-only AudioTrack, process-wide native lease, strict USB float profile ownership, route guard and played-frame clock (CI pending) | Service selection, route/device verification, format-change and seek integration, integer precision |

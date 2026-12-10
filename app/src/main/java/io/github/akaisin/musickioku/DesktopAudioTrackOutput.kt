@@ -7,7 +7,6 @@ import android.media.AudioTrack
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Native session is owned by the calling worker thread, from create to close. */
 internal object NativeMixerTransport {
@@ -40,7 +39,6 @@ internal data class NextLocalOffer(val requestId:Long,val generation:Long,val ui
  * No alternate user-facing playback mode or automatic playback is introduced.
  */
 internal object DesktopAudioTrackOutput {
-    private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
         tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onManualRejected:(ManualMailbox.Request<Uri>)->Unit={},onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
@@ -49,7 +47,7 @@ internal object DesktopAudioTrackOutput {
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
             !SourceCompatibility.localCandidate(uri.scheme,uri.authority))
             return PcmOutputPump.Result.SOURCE_ERROR
-        if(!running.compareAndSet(false,true))return PcmOutputPump.Result.OUTPUT_ERROR
+        if(!NativeOutputLease.acquire())return PcmOutputPump.Result.OUTPUT_ERROR
         var nativeOpen=false
         var sink:AudioTrack?=null
         try{
@@ -274,7 +272,7 @@ internal object DesktopAudioTrackOutput {
             }
             if(nativeOpen){runCatching{NativeMixerTransport.close()};SpectrumStatus.clear()}
             AudioTrackStatus.publish(AudioTrackStats());AudioOutputStatus.sinkInput(null)
-            running.set(false)
+            NativeOutputLease.release()
         }
     }
 }

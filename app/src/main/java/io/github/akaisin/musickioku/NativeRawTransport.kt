@@ -1,7 +1,7 @@
 package io.github.akaisin.musickioku
 
 /** Internal worker-confined decoder transport. Not selected by PlaybackService
- * yet. Caller owns audio focus, exclusive sink ownership and a validated SAF
+ * yet; RawAudioTrackOutput provides the guarded sink. Caller owns audio focus, exclusive sink ownership and a validated SAF
  * descriptor. Query sampleRate before creating an exact-format stereo sink.
  * Samples are decoded f32, not an assertion of integer or hardware bit-perfect. */
 internal object NativeRawTransport {

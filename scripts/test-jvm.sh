@@ -29,3 +29,6 @@ java -jar "$work/crossfade.jar"
 
 kotlinc "$src/AutoMixAnalysis.kt" scripts/AutoMixTest.kt -include-runtime -d "$work/automix.jar"
 java -jar "$work/automix.jar"
+
+kotlinc "$src/IntroSilenceDetector.kt" scripts/IntroTest.kt -include-runtime -d "$work/intro.jar"
+java -jar "$work/intro.jar"

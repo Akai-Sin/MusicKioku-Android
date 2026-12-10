@@ -29,10 +29,17 @@ fun CrossfadeControls(){
             }
             Switch(checked=config.automix,enabled=config.enabled,onCheckedChange={config=config.copy(automix=it);store.save(config)})
         }
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text("Skip quiet intro",fontWeight=FontWeight.SemiBold)
+                Text("Optional, conservative -46 dBFS onset detection. Up to 2.5 s.",style=MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked=config.introSkip,enabled=config.enabled&&config.automix,onCheckedChange={config=config.copy(introSkip=it);store.save(config)})
+        }
         Text(if(config.automix)"Base duration: ${config.seconds} s" else "Duration: ${config.seconds} s")
         Slider(value=config.seconds.toFloat(),onValueChange={config=config.copy(seconds=it.roundToInt().coerceIn(1,12))},
             onValueChangeFinished={store.save(config)},enabled=config.enabled,valueRange=1f..12f,steps=10)
-        Text("Local consecutive tracks only; bypassed with EQ/DSP, speed/pitch, repeat or shuffle. Handoff is experimental and may not be gapless. AutoMix does not yet beat-align tracks, skip the next intro, or mix bass bands.",
+        Text("Local consecutive tracks only; bypassed with EQ/DSP, speed/pitch, repeat or shuffle. Handoff is experimental and may not be gapless. AutoMix does not yet beat-align tracks or mix bass bands. Intro skipping requires a supported local decoder.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

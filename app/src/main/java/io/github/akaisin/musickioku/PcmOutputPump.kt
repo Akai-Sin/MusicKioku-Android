@@ -2,12 +2,12 @@ package io.github.akaisin.musickioku
 
 /** Transport only: the Rust mixer produces interleaved float stereo. */
 internal object PcmOutputPump {
-    enum class Result { COMPLETE, CANCELLED, SOURCE_ERROR, OUTPUT_ERROR, DEVICE_LOST, STALLED }
+    enum class Result { COMPLETE, CANCELLED, SOURCE_ERROR, OUTPUT_ERROR, DEVICE_LOST, STALLED, PAUSED_RELEASED }
     enum class Control { NONE, RESET, ERROR }
     fun run(read:(FloatArray)->Int,write:(FloatArray,Int,Int)->Int,head:()->Long,
             now:()->Long,wait:()->Unit,cancelled:()->Boolean,
             paused:()->Boolean={false},onPause:(Boolean)->Unit={},onPlayed:(Long)->Unit={},
-            fadeFrames:Int=0,hardPause:()->Boolean={false},onHush:(Boolean)->Boolean={true},control:()->Control={Control.NONE},deviceLost:(Int)->Boolean={false}):Result {
+            fadeFrames:Int=0,hardPause:()->Boolean={false},onHush:(Boolean)->Boolean={true},control:()->Control={Control.NONE},deviceLost:(Int)->Boolean={false},releaseOnPause:Boolean=false):Result {
         val pcm=FloatArray(4096)
         val mask=0xffffffffL
         var lastHead=head() and mask
@@ -64,6 +64,9 @@ internal object PcmOutputPump {
                     }
                 }
                 sinkPause(true)
+                // Raw mode releases its sink and USB preference on pause.
+                // The final played-frame callback precedes this return.
+                if(releaseOnPause)return Result.PAUSED_RELEASED
                 wait()
             }
             return Result.CANCELLED

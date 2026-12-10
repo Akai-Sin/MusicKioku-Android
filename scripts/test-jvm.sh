@@ -80,3 +80,6 @@ java -jar "$work/raw-output-guard.jar"
 
 kotlinc "$src/RawServicePolicy.kt" scripts/RawServicePolicyTest.kt -include-runtime -d "$work/raw-service-policy.jar"
 java -jar "$work/raw-service-policy.jar"
+
+kotlinc "$src/PcmOutputPump.kt" "$src/PlaybackCommands.kt" scripts/RawLifecycleTest.kt -include-runtime -d "$work/raw-lifecycle.jar"
+java -jar "$work/raw-lifecycle.jar"

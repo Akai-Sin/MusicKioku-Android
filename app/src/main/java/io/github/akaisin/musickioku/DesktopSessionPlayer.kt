@@ -71,6 +71,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
      * before handing output ownership to another player. Main looper only. */
     internal fun freezeForHandoff(){
         if(frozen)return
+        captureRawPosition()
         frozen=true;wantPlay=false;prepared=false
         active=null;clearCue();engine.offerNext(null);engine.close();status=Player.STATE_IDLE
         dropFocus();invalidateState()
@@ -104,7 +105,17 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
                 when(s.state){
                     PlaybackCommands.State.PREPARING->status=Player.STATE_BUFFERING
                     PlaybackCommands.State.PLAYING->status=Player.STATE_READY
-                    PlaybackCommands.State.PAUSED->{status=Player.STATE_READY;if(!wantPlay)dropFocus()}
+                    PlaybackCommands.State.PAUSED->{
+                        status=Player.STATE_READY
+                        if(rawDeviceId!=null){
+                            // A PAUSED report precedes cleanup. Wait for the
+                            // worker's terminal acknowledgement before reopening.
+                            if(engine.releasedPause(s.id)){
+                                active=null
+                                if(wantPlay&&focus!=null)startSelected() else dropFocus()
+                            }
+                        }else if(!wantPlay)dropFocus()
+                    }
                     PlaybackCommands.State.ENDED->{
                         active=null
                         if(wantPlay&&queue.advance(repeat)){
@@ -180,7 +191,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
         val accepted=engine.pause(immediate)
         // Keep audio focus during the ordinary ramp, but never after focus
         // loss/noisy output. The poll releases it once the sink is paused.
-        if(immediate||!accepted)dropFocus()
+        if(!accepted||(immediate&&(rawDeviceId==null||why!=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)))dropFocus()
     }
     private fun suspendForRouteLoss(){
         if(frozen||disposed)return
@@ -234,7 +245,15 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
     private fun stopSource(){
         active=null;clearCue();engine.offerNext(null);engine.stop()
     }
+    private fun captureRawPosition(){
+        if(rawDeviceId==null)return
+        val s=engine.state
+        if(active==s.id&&queue.current?.uid==s.trackUid){
+            pos=s.positionMs;duration=s.durationMs
+        }
+    }
     private fun fail(message:String){
+        captureRawPosition()
         stopSource();wantPlay=false;prepared=false;status=Player.STATE_IDLE
         error=PlaybackException(message,null,PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
         dropFocus()
@@ -254,6 +273,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
         if(rawDeviceId!=null&&(level!=1f||!RawServicePolicy.sameSelection(rawDeviceId,UsbMixerStatus.request.value))){
             fail("Raw output selection or volume changed; Hi-Res fallback required");return
         }
+        if(rawDeviceId!=null&&duration>0)pos=pos.coerceIn(0L,duration-1)
         if(!engine.play(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)){
             fail("Rust controller unavailable");return
         }
@@ -345,7 +365,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
         val selectedUri=selected.item.localConfiguration?.uri
         // Explicit cross-track selection is committed by the output worker.
         // Do not change queue metadata before the decoder has opened.
-        if(old!=null&&old!=selected.uid&&selectedUri!=null&&active!=null){
+        if(rawDeviceId==null&&old!=null&&old!=selected.uid&&selectedUri!=null&&active!=null){
             val config=fadeSettings.load()
             val analysis=cueAnalysis
             val base=if(config.automix)analysis?.fadeMs?:if(config.enabled)config.durationMs.toInt()else 6000

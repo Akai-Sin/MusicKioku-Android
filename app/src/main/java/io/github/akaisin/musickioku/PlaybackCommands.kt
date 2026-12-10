@@ -31,6 +31,10 @@ internal class PlaybackCommands<T> {
         paused=value;true
     }
     fun isPaused(id:Long):Boolean=synchronized(lock){request?.id==id&&paused}
+    /** True only after worker cleanup and finish, never during a pause ramp. */
+    fun releasedPause(id:Long):Boolean=synchronized(lock){
+        !closed&&request==null&&snapshot.id==id&&snapshot.state==State.PAUSED
+    }
     fun cancelled(id:Long):Boolean=synchronized(lock){closed||request?.id!=id}
     fun awaitNext(after:Long):Request<T>?=synchronized(lock){
         while(!closed&&(request==null||request!!.id<=after))lock.wait()

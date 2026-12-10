@@ -72,11 +72,19 @@ internal object RawAudioTrackOutput {
                 val rate=NativeRawTransport.sampleRate()
                 val pcm=RawPcmPolicy.descriptor(rate,2)?:return PcmOutputPump.Result.SOURCE_ERROR
                 if(cancelled())return PcmOutputPump.Result.CANCELLED
+                // A Pause can arrive while the decoder is opening. Do not
+                // claim a mixer profile if playback is no longer requested.
+                if(paused()){
+                    onState(true,atMs,duration);return PcmOutputPump.Result.PAUSED_RELEASED
+                }
                 val device=usbDevices(manager).firstOrNull{it.id==selectedId}?:return PcmOutputPump.Result.DEVICE_LOST
                 val owned=RawUsbLease(manager,attrs,device);lease=owned
                 if(!owned.eligible())return PcmOutputPump.Result.DEVICE_LOST
                 if(!owned.acquire(pcm))return PcmOutputPump.Result.OUTPUT_ERROR
                 if(cancelled())return PcmOutputPump.Result.CANCELLED
+                if(paused()){
+                    onState(true,atMs,duration);return PcmOutputPump.Result.PAUSED_RELEASED
+                }
                 val format=AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                     .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
                 val minimum=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_FLOAT)
@@ -131,7 +139,7 @@ internal object RawAudioTrackOutput {
                         if(!profileValid()||(confirmed&&!paused()&&track.routedDevice?.id!=selectedId)){
                             routeLost=true;PcmOutputPump.Control.ERROR
                         }else PcmOutputPump.Control.NONE
-                    },deviceLost={it==AudioTrack.ERROR_DEAD_OBJECT})
+                    },deviceLost={it==AudioTrack.ERROR_DEAD_OBJECT},releaseOnPause=true)
                 return if(routeLost&&!cancelled())PcmOutputPump.Result.DEVICE_LOST else result
             }catch(_:InterruptedException){
                 Thread.currentThread().interrupt();return PcmOutputPump.Result.CANCELLED

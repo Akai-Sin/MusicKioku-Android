@@ -20,6 +20,7 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
     @Volatile private var lastFailure:Pair<Long,PcmOutputPump.Result>?=null
     fun routeId(id:Long)=lastRoute?.takeIf{it.first==id}?.second
     fun failure(id:Long)=lastFailure?.takeIf{it.first==id}?.second
+    fun releasedPause(id:Long)=rawDeviceId!=null&&commands.releasedPause(id)
     private var closing=false
     val outputStopped get()=!worker.isAlive
     fun rejectedSelection(id:Long)=rejectedManual?.takeIf{it.playbackId==id}
@@ -94,10 +95,12 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
                     onState={paused,heard->
                         commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,heard.positionMs,heard.durationMs,heard.uid,heard.generation)
                     })
-                if(result!=PcmOutputPump.Result.COMPLETE&&result!=PcmOutputPump.Result.CANCELLED)lastFailure=r.id to result
+                if(result!=PcmOutputPump.Result.COMPLETE&&result!=PcmOutputPump.Result.CANCELLED&&
+                    result!=PcmOutputPump.Result.PAUSED_RELEASED)lastFailure=r.id to result
                 commands.finish(r.id,when(result){
                     PcmOutputPump.Result.COMPLETE->PlaybackCommands.State.ENDED
                     PcmOutputPump.Result.CANCELLED->PlaybackCommands.State.IDLE
+                    PcmOutputPump.Result.PAUSED_RELEASED->PlaybackCommands.State.PAUSED
                     else->PlaybackCommands.State.ERROR
                 })
             }

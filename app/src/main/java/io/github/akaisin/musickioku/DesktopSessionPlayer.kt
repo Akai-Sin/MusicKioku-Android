@@ -1,0 +1,228 @@
+package io.github.akaisin.musickioku
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.SimpleBasePlayer
+import androidx.media3.common.util.UnstableApi
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+
+/** MediaSession-facing bridge for the local Rust transport.
+ * Construct on main and release before another player owns output.
+ * Deliberately not selected by PlaybackService until DSP/settings, tempo,
+ * gapless/crossfade, unsupported-source fallback and route recovery are ready.
+ */
+@UnstableApi
+internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.getMainLooper()) {
+    private val app=context.applicationContext
+    private val handler=Handler(Looper.getMainLooper())
+    private val engine=DesktopPlaybackController(app)
+    private val queue=SessionQueue<MediaItem>()
+    private val audio=app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var focus:AudioFocusRequest?=null
+    private var focusGeneration=0L
+    private var wantPlay=false
+    private var prepared=false
+    private var active:Long?=null
+    private var status=Player.STATE_IDLE
+    private var reason=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+    private var pos=0L
+    private var duration=0L
+    private var error:PlaybackException?=null
+    private var repeat=Player.REPEAT_MODE_OFF
+    private var level=1f
+    private var disposed=false
+    private val noisy=object:BroadcastReceiver(){
+        override fun onReceive(context:Context?,intent:Intent?){
+            if(!disposed&&intent?.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY){
+                pauseFor(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+                invalidateState()
+            }
+        }
+    }
+    private val poll=object:Runnable{
+        override fun run(){
+            if(disposed)return
+            val s=engine.state
+            if(active==s.id){
+                pos=s.positionMs;duration=s.durationMs
+                when(s.state){
+                    PlaybackCommands.State.PREPARING->status=Player.STATE_BUFFERING
+                    PlaybackCommands.State.PLAYING,PlaybackCommands.State.PAUSED->status=Player.STATE_READY
+                    PlaybackCommands.State.ENDED->{
+                        active=null
+                        if(wantPlay&&queue.advance(repeat)){
+                            pos=0;duration=0;startSelected()
+                        }else{
+                            wantPlay=false;status=Player.STATE_ENDED
+                            reason=Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+                            dropFocus()
+                        }
+                    }
+                    PlaybackCommands.State.ERROR,PlaybackCommands.State.CLOSED->fail("Rust playback failed")
+                    else->Unit
+                }
+            }
+            invalidateState()
+            handler.postDelayed(this,100L)
+        }
+    }
+    init{
+        val filter=IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if(Build.VERSION.SDK_INT>=33)app.registerReceiver(noisy,filter,Context.RECEIVER_NOT_EXPORTED)
+        else app.registerReceiver(noisy,filter)
+        handler.post(poll)
+    }
+    private fun done():ListenableFuture<*> = Futures.immediateVoidFuture()
+    private fun takeFocus():Boolean{
+        if(focus!=null)return true
+        val generation=++focusGeneration
+        val request=AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener({change->
+                if(!disposed&&generation==focusGeneration&&focus!=null&&change<0){
+                    pauseFor(Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+                    invalidateState()
+                }
+            },handler).build()
+        return if(audio.requestAudioFocus(request)==AudioManager.AUDIOFOCUS_REQUEST_GRANTED){
+            focus=request;true
+        }else false
+    }
+    private fun dropFocus(){
+        focusGeneration++
+        focus?.let{audio.abandonAudioFocusRequest(it)}
+        focus=null
+    }
+    private fun pauseFor(why:Int){
+        wantPlay=false;reason=why;engine.pause();dropFocus()
+    }
+    private fun stopSource(){
+        active=null;engine.stop()
+    }
+    private fun fail(message:String){
+        stopSource();wantPlay=false;prepared=false;status=Player.STATE_IDLE
+        error=PlaybackException(message,null,PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+        dropFocus()
+    }
+    private fun startSelected(){
+        val uri=queue.current?.item?.localConfiguration?.uri
+        if(uri==null||uri.scheme!="content"||!NativeCore.available){
+            fail("Unsupported local Rust source");return
+        }
+        if(!engine.play(uri,48000,pos,initiallyPaused=!wantPlay)){
+            fail("Rust controller unavailable");return
+        }
+        active=engine.state.id;status=Player.STATE_BUFFERING;prepared=true;error=null
+    }
+    private fun changedSelection(old:Long?){
+        if(old==queue.current?.uid)return
+        stopSource();pos=0;duration=0;error=null
+        if(queue.current==null){
+            prepared=false;wantPlay=false;status=Player.STATE_IDLE;dropFocus()
+        }else if(prepared||wantPlay)startSelected()
+        else status=Player.STATE_IDLE
+    }
+    override fun getState():State{
+        val items=queue.items.map{e->
+            val d=if(e.uid==queue.current?.uid&&duration>0)duration*1000L else C.TIME_UNSET
+            MediaItemData.Builder(e.uid).setMediaItem(e.item).setDurationUs(d)
+                .setIsSeekable(d!=C.TIME_UNSET).build()
+        }
+        val available=Player.Commands.Builder().addAll(
+            Player.COMMAND_PLAY_PAUSE,Player.COMMAND_PREPARE,Player.COMMAND_STOP,
+            Player.COMMAND_GET_CURRENT_MEDIA_ITEM,Player.COMMAND_GET_TIMELINE,Player.COMMAND_GET_METADATA,
+            Player.COMMAND_SET_MEDIA_ITEM,Player.COMMAND_CHANGE_MEDIA_ITEMS,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
+            Player.COMMAND_SEEK_TO_MEDIA_ITEM,Player.COMMAND_SEEK_TO_NEXT,Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS,Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            Player.COMMAND_SET_REPEAT_MODE,Player.COMMAND_GET_VOLUME,Player.COMMAND_SET_VOLUME
+        ).build()
+        return State.Builder().setAvailableCommands(available).setPlaylist(items)
+            .setCurrentMediaItemIndex(if(queue.index>=0)queue.index else C.INDEX_UNSET)
+            .setPlaybackState(if(items.isEmpty())Player.STATE_IDLE else status)
+            .setPlayWhenReady(wantPlay,reason).setRepeatMode(repeat)
+            .setPlayerError(error).setIsLoading(status==Player.STATE_BUFFERING)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build())
+            .setVolume(level).setContentPositionMs(PositionSupplier{pos})
+            .setContentBufferedPositionMs(PositionSupplier{pos})
+            .setTotalBufferedDurationMs(PositionSupplier.ZERO).build()
+    }
+    override fun handleSetPlayWhenReady(playWhenReady:Boolean):ListenableFuture<*>{
+        reason=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        if(!playWhenReady)pauseFor(reason)
+        else if(queue.current!=null&&takeFocus()){
+            wantPlay=true
+            if(active==null){if(status==Player.STATE_ENDED)pos=0;startSelected()}
+            else engine.resume()
+        }
+        return done()
+    }
+    override fun handlePrepare():ListenableFuture<*>{
+        if(queue.current!=null&&active==null){
+            if(status==Player.STATE_ENDED)pos=0
+            startSelected()
+        }
+        return done()
+    }
+    override fun handleStop():ListenableFuture<*>{
+        stopSource();wantPlay=false;prepared=false;status=Player.STATE_IDLE;error=null
+        dropFocus();return done()
+    }
+    override fun handleSetMediaItems(mediaItems:MutableList<MediaItem>,startIndex:Int,startPositionMs:Long):ListenableFuture<*>{
+        stopSource();queue.set(mediaItems,startIndex)
+        pos=startPositionMs.coerceAtLeast(0);duration=0;error=null
+        if(queue.current==null){wantPlay=false;prepared=false;dropFocus();status=Player.STATE_IDLE}
+        else if(prepared||wantPlay)startSelected()
+        else status=Player.STATE_IDLE
+        return done()
+    }
+    override fun handleAddMediaItems(index:Int,mediaItems:MutableList<MediaItem>):ListenableFuture<*>{
+        val old=queue.current?.uid;queue.add(index,mediaItems);changedSelection(old);return done()
+    }
+    override fun handleMoveMediaItems(fromIndex:Int,toIndex:Int,newIndex:Int):ListenableFuture<*>{
+        queue.move(fromIndex,toIndex,newIndex);return done()
+    }
+    override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*>{
+        val old=queue.current?.uid;queue.remove(fromIndex,toIndex);changedSelection(old);return done()
+    }
+    override fun handleSeek(mediaItemIndex:Int,positionMs:Long,seekCommand:Int):ListenableFuture<*>{
+        if(mediaItemIndex !in queue.items.indices)return done()
+        val old=queue.current?.uid
+        queue.select(mediaItemIndex)
+        if(old!=queue.current?.uid)duration=0
+        pos=positionMs.coerceAtLeast(0).let{if(duration>0)it.coerceAtMost((duration-1).coerceAtLeast(0))else it}
+        stopSource();error=null
+        if(prepared||wantPlay)startSelected() else status=Player.STATE_IDLE
+        return done()
+    }
+    override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*>{
+        repeat=repeatMode;return done()
+    }
+    override fun handleSetVolume(volume:Float):ListenableFuture<*>{
+        if(volume.isFinite()){level=volume.coerceIn(0f,1f);engine.setVolume(level)}
+        return done()
+    }
+    override fun handleRelease():ListenableFuture<*>{
+        disposed=true;handler.removeCallbacks(poll);dropFocus()
+        runCatching{app.unregisterReceiver(noisy)}
+        engine.close()
+        return done()
+    }
+}

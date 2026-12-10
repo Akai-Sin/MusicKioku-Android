@@ -44,3 +44,6 @@ java -jar "$work/pcm-output.jar"
 
 kotlinc "$src/PlaybackCommands.kt" scripts/PlaybackCommandsTest.kt -include-runtime -d "$work/playback-commands.jar"
 java -jar "$work/playback-commands.jar"
+
+kotlinc "$src/SessionQueue.kt" scripts/SessionQueueTest.kt -include-runtime -d "$work/session-queue.jar"
+java -jar "$work/session-queue.jar"

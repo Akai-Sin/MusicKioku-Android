@@ -25,7 +25,7 @@ internal object NativeMixerTransport {
 internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
-        paused:()->Boolean={false},onState:(Boolean,Long,Long)->Unit={_,_,_->}):PcmOutputPump.Result {
+        paused:()->Boolean={false},volume:()->Float={1f},onState:(Boolean,Long,Long)->Unit={_,_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
@@ -56,13 +56,19 @@ internal object DesktopAudioTrackOutput {
             sink=track
             if(track.state!=AudioTrack.STATE_INITIALIZED)return PcmOutputPump.Result.OUTPUT_ERROR
             if(cancelled())return PcmOutputPump.Result.CANCELLED
+            var lastVolume=volume().coerceIn(0f,1f)
+            track.setVolume(lastVolume)
             var isPaused=paused()
             var heard=atMs
             // The current transport runs at 1x. Count heard frames, not bytes
             // decoded or queued. Subtract the desktop limiter lookahead.
             val delayFrames=(rate*2/1000).coerceAtLeast(2)
             return PcmOutputPump.run(NativeMixerTransport::read,
-                {pcm,offset,count->track.write(pcm,offset,count,AudioTrack.WRITE_NON_BLOCKING)},
+                {pcm,offset,count->
+                    val v=volume().coerceIn(0f,1f)
+                    if(v!=lastVolume){track.setVolume(v);lastVolume=v}
+                    track.write(pcm,offset,count,AudioTrack.WRITE_NON_BLOCKING)
+                },
                 {track.playbackHeadPosition.toLong()},SystemClock::elapsedRealtime,{Thread.sleep(5)},cancelled,
                 paused=paused,onPause={p->
                     if(p){if(track.playState==AudioTrack.PLAYSTATE_PLAYING)track.pause()}

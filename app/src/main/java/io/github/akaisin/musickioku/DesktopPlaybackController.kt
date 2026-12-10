@@ -14,8 +14,10 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     private val app=context.applicationContext
     private val commands=PlaybackCommands<Uri>()
     val state get()=commands.snapshot
+    @Volatile private var volume=1f
+    fun setVolume(v:Float){if(v.isFinite())volume=v.coerceIn(0f,1f)}
     private val worker=Thread({runWorker()},"MusicKioku-RustPlayback").apply{isDaemon=true;start()}
-    fun play(uri:Uri,rate:Int,atMs:Long=0)=commands.play(uri,rate,atMs)
+    fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false)=commands.play(uri,rate,atMs,initiallyPaused)
     fun pause()=commands.pause(true)
     fun resume()=commands.pause(false)
     fun seek(atMs:Long)=commands.seek(atMs)
@@ -28,7 +30,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
                 val r=commands.awaitNext(previous)?:return
                 previous=r.id
                 val result=DesktopAudioTrackOutput.playLocal(app,r.source,r.rate,r.atMs,
-                    cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},
+                    cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},volume={volume},
                     onState={paused,pos,duration->
                         commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,pos,duration)
                     })

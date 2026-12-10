@@ -11,9 +11,9 @@ internal class PlaybackCommands<T> {
     private var paused=false
     private var closed=false
     @Volatile var snapshot=Snapshot();private set
-    fun play(source:T,rate:Int,atMs:Long=0):Boolean=synchronized(lock){
+    fun play(source:T,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false):Boolean=synchronized(lock){
         if(closed||rate !in 8000..192000||atMs<0)return@synchronized false
-        paused=false;replace(source,rate,atMs);true
+        paused=initiallyPaused;replace(source,rate,atMs);true
     }
     private fun replace(source:T,rate:Int,atMs:Long){
         revision++

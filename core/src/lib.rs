@@ -68,3 +68,6 @@ mod tests {
 }
 
 pub mod desktop_mixer;
+
+#[cfg(unix)]
+mod native_output;

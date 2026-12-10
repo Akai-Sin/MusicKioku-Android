@@ -303,6 +303,9 @@ impl DesktopMixer{
     /// Pull full stereo frames. One output stream, with EQ/reverb/stereo/limiter
     /// after summation. No synthetic PCM on underrun; caller owns output timing.
     /// Limiter tail drain and gapless handoff are not yet wired.
+    pub(crate) fn drain_limiter(&mut self,out:&mut [f32]){
+        for pair in out.chunks_exact_mut(2){pair.copy_from_slice(&self.dsp.drain_frame());}
+    }
     pub fn render(&mut self,out:&mut [f32])->usize{
         let mut n=0;
         for pair in out.chunks_exact_mut(2){

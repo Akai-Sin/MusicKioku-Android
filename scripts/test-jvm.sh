@@ -38,3 +38,6 @@ java -jar "$work/buffer.jar"
 
 kotlinc "$src/AudioOutputMath.kt" "$src/OutputMode.kt" "$src/BufferProfile.kt" "$src/PreloadMemory.kt" scripts/PreloadTest.kt -include-runtime -d "$work/preload.jar"
 java -jar "$work/preload.jar"
+
+kotlinc "$src/PcmOutputPump.kt" scripts/PcmOutputTest.kt -include-runtime -d "$work/pcm-output.jar"
+java -jar "$work/pcm-output.jar"

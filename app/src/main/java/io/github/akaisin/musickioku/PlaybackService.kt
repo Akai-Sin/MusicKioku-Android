@@ -17,6 +17,12 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 
 @androidx.media3.common.util.UnstableApi
 class PlaybackService : MediaSessionService() {
@@ -27,6 +33,8 @@ class PlaybackService : MediaSessionService() {
     private lateinit var analysisTap: MixAnalysisTap
     private val primaryBass = BassSwapProcessor()
     private lateinit var outputMonitor: AudioOutputMonitor
+    private lateinit var usbMixer: UsbMixerPreference
+    private val outputScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var crossfade: LocalCrossfade? = null
     private lateinit var modeSettings: OutputModeSettings
     private var activeMode=OutputMode.DSP
@@ -44,6 +52,7 @@ class PlaybackService : MediaSessionService() {
                 save(player)
                 (player as? ExoPlayer)?.let { equalizer.refresh(it.audioSessionId) }
                 outputMonitor.refresh()
+                usbMixer.reconcile()
                 applyRequestedMode()
             }
             handler.postDelayed(this, 5000L)
@@ -76,7 +85,7 @@ class PlaybackService : MediaSessionService() {
                     .setEnableFloatOutput(mode.floatPreferred)
                     .setEnableAudioTrackPlaybackParams(false)
                 if(mode.usesEffects)builder.setAudioProcessors(arrayOf<AudioProcessor>(dsp,primaryBass))
-                return ReportingAudioSink(builder.build())
+                return ReportingAudioSink(builder.build(),if(mode==OutputMode.HI_RES)usbMixer else null)
             }
         }
         return ExoPlayer.Builder(this, renderers).build().apply {
@@ -141,6 +150,7 @@ class PlaybackService : MediaSessionService() {
             replacement=null
             activeMode=requested
             runCatching{old.release()}
+            if(activeMode!=OutputMode.HI_RES){UsbMixerStatus.select(null);usbMixer.clear()}
             AudioOutputStatus.sinkInput(null)
             attach(next)
             save(next)
@@ -156,6 +166,9 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
         outputMonitor = AudioOutputMonitor(this)
+        UsbMixerStatus.select(null)
+        usbMixer=UsbMixerPreference(this)
+        outputScope.launch{UsbMixerStatus.request.collect{usbMixer.reconcile()}}
         modeSettings = OutputModeSettings(this)
         activeMode=modeSettings.load()
         equalizer = SessionEqualizer(this)
@@ -223,6 +236,8 @@ class PlaybackService : MediaSessionService() {
             dsp.close()
             analysisTap.close()
         }
+        outputScope.cancel()
+        usbMixer.close()
         outputMonitor.close()
         OutputModeStatus.publish(OutputModeState(requested=modeSettings.load()))
         session = null

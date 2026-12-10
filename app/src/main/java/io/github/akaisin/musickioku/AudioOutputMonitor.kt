@@ -28,7 +28,7 @@ object AudioOutputStatus {
     internal fun sinkInput(format:PcmDescriptor?){inputMutable.value=format}
 }
 
-private fun pcmEncoding(value:Int):String = when(value){
+internal fun pcmEncoding(value:Int):String = when(value){
     AudioFormat.ENCODING_PCM_8BIT -> "PCM 8-bit"
     AudioFormat.ENCODING_PCM_16BIT -> "PCM 16-bit"
     AudioFormat.ENCODING_PCM_FLOAT -> "PCM float32"
@@ -119,12 +119,13 @@ class AudioOutputMonitor(context:Context){
 /** Capture the configured input to Media3's sink, BEFORE conversion/processing,
  * not the physical AudioTrack or DAC sample format. */
 @UnstableApi
-class ReportingAudioSink(sink:AudioSink):ForwardingAudioSink(sink){
+class ReportingAudioSink(sink:AudioSink,private val usbMixer:UsbMixerPreference?=null):ForwardingAudioSink(sink){
     override fun configure(inputFormat:Format,specifiedBufferSize:Int,outputChannels:IntArray?){
-        super.configure(inputFormat,specifiedBufferSize,outputChannels)
+        try{super.configure(inputFormat,specifiedBufferSize,outputChannels)}catch(e:Exception){usbMixer?.clear();throw e}
+        usbMixer?.configure(inputFormat,outputChannels)
         val f=inputFormat
         AudioOutputStatus.sinkInput(PcmDescriptor(f.sampleRate,f.channelCount,
             if(f.sampleMimeType=="audio/raw")pcmEncoding(f.pcmEncoding)else f.sampleMimeType?: "Unknown"))
     }
-    override fun reset(){super.reset();AudioOutputStatus.sinkInput(null)}
+    override fun reset(){try{super.reset()}finally{usbMixer?.clear();AudioOutputStatus.sinkInput(null)}}
 }

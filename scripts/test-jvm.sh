@@ -44,3 +44,6 @@ java -jar "$work/output.jar"
 
 kotlinc "$src/OutputMode.kt" scripts/OutputModeTest.kt -include-runtime -d "$work/mode.jar"
 java -jar "$work/mode.jar"
+
+kotlinc "$src/AudioOutputMath.kt" "$src/UsbMixerPolicy.kt" scripts/UsbMixerTest.kt -include-runtime -d "$work/usb.jar"
+java -jar "$work/usb.jar"

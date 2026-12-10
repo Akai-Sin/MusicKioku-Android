@@ -4,3 +4,4 @@ pub mod limiter;
 pub mod stereo;
 pub mod reverb;
 pub mod spectrum;
+pub mod tempo;

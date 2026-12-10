@@ -3,7 +3,7 @@ package io.github.akaisin.musickioku
 import kotlin.math.cos
 import kotlin.math.sin
 
-data class CrossfadeConfig(val enabled: Boolean = false, val seconds: Int = 6, val automix: Boolean = false, val introSkip: Boolean = false, val bassSwap: Boolean = false, val beatAlign: Boolean = false) {
+data class CrossfadeConfig(val enabled: Boolean = false, val seconds: Int = 6, val automix: Boolean = false, val introSkip: Boolean = false, val bassSwap: Boolean = false) {
     val durationMs: Long get() = seconds.coerceIn(1,12)*1000L
 }
 data class FadeWeights(val outgoing: Float, val incoming: Float)

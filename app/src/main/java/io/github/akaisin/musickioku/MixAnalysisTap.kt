@@ -46,7 +46,8 @@ class MixAnalysisTap(context: Context) {
         if(!enabled)return null
         val s=latest.get()?:return null
         if(s.generation!=generation.get() || s.values.size<80)return null
-        return AutoMixAnalysis.analyze(s.values)
+        val result=AutoMixAnalysis.analyze(s.values,NativeCore::estimateBpm)
+        return result.takeIf{s.generation==generation.get()}
     }
     fun close(){prefs.unregisterOnSharedPreferenceChangeListener(listener);enabled=false;invalidate()}
 }

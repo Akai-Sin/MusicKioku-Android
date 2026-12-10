@@ -1,5 +1,5 @@
-//! Portable AutoMix analysis from desktop mix.rs (GPL-3.0-only).
-//! JNI pitch ratio and AutoMix duration policy are wired into Android; BPM uses Kotlin PCM analysis.
+//! Desktop-first MusicKioku Rust core (GPL-3.0-only).
+//! Upstream modules are pinned; Android adapters remain separate.
 
 // Translation adapter for upstream label methods; actual Android UI is localized separately.
 #[macro_export]
@@ -17,10 +17,19 @@ pub fn equal_power_gains(progress: f32) -> (f32, f32) {
 }
 
 
-pub mod desktop_mix;
-pub mod desktop_tempo;
-pub use desktop_mix::{estimate_bpm_from_flux,automix_transition_ms};
-pub use desktop_tempo::pitch_ratio;
+pub mod mix;
+pub mod model;
+pub mod locale;
+pub use mix::{estimate_bpm_from_flux,automix_transition_ms};
+pub use desktop::tempo::pitch_ratio;
+mod automix_jni;
+
+// Label adapter only until the original i18n engine is ported; no domain logic changed.
+mod i18n {
+    pub fn content_language_name(code:&str)->String {
+        crate::locale::language(code).map_or_else(||code.to_owned(),|entry|entry.1.to_owned())
+    }
+}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeCore_nativePitchRatio(
     _env: *mut core::ffi::c_void, _this: *mut core::ffi::c_void, semitones: i32,

@@ -8,3 +8,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "=0.21.1"
+
+# Use the desktop Source/Tempo API without native playback backends during the port.
+rodio = { version = "=0.22.2", default-features = false }
+serde = { version = "=1.0.229", features = ["derive"] }
+egui = { version = "=0.37.0", default-features = false }

@@ -25,7 +25,7 @@ fun CrossfadeControls(){
         Row(verticalAlignment=Alignment.CenterVertically){
             Column(Modifier.weight(1f)){
                 Text("AutoMix (experimental)",fontWeight=FontWeight.SemiBold)
-                Text("Adaptive duration from recent PCM energy and estimated BPM.",style=MaterialTheme.typography.bodySmall)
+                Text("Desktop Rust BPM and transition policy; complete tail scan pending.",style=MaterialTheme.typography.bodySmall)
             }
             Switch(checked=config.automix,enabled=config.enabled,onCheckedChange={config=config.copy(automix=it);store.save(config)})
         }
@@ -43,17 +43,10 @@ fun CrossfadeControls(){
             }
             Switch(checked=config.bassSwap,enabled=config.enabled&&config.automix,onCheckedChange={config=config.copy(bassSwap=it);store.save(config)})
         }
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Column(Modifier.weight(1f)){
-                Text("Beat alignment (experimental)",fontWeight=FontWeight.SemiBold)
-                Text("Adjusts transition start up to 200 ms for compatible, confident beat grids.",style=MaterialTheme.typography.bodySmall)
-            }
-            Switch(checked=config.beatAlign,enabled=config.enabled&&config.automix,onCheckedChange={config=config.copy(beatAlign=it);store.save(config)})
-        }
         Text(if(config.automix)"Base duration: ${config.seconds} s" else "Duration: ${config.seconds} s")
         Slider(value=config.seconds.toFloat(),onValueChange={config=config.copy(seconds=it.roundToInt().coerceIn(1,12))},
             onValueChangeFinished={store.save(config)},enabled=config.enabled,valueRange=1f..12f,steps=10)
-        Text("Local consecutive tracks only; bypassed with EQ/DSP, speed/pitch, repeat or shuffle. Handoff is experimental and may not be gapless. Beat alignment is approximate, without tempo stretching. Bass swap is approximate because the two audio sinks buffer independently. Intro skipping requires a supported local decoder.",
+        Text("Local consecutive tracks only; bypassed with EQ/DSP, speed/pitch, repeat or shuffle. Handoff is experimental and may not be gapless. Bass swap is approximate because the two audio sinks buffer independently. Intro skipping requires a supported local decoder.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

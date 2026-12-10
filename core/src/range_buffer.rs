@@ -11,7 +11,7 @@ const MAX_READERS:usize=2;
 const READ_TIMEOUT:Duration=Duration::from_secs(20);
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub struct Claim {pub index:usize,pub start:u64,pub end:u64,token:u64}
+pub struct Claim {pub index:usize,pub start:u64,pub end:u64,pub(crate) token:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Work {Fetch(Claim),Wait,Done}
 struct Inner {
@@ -44,6 +44,7 @@ impl RangeBuffer {
         }),changed:Condvar::new()}))
     }
     pub fn total(&self)->u64{self.total}
+    pub fn is_alive(&self)->bool{let x=self.inner.lock().unwrap();!x.cancelled&&x.error.is_none()}
     pub fn retained(&self)->u64{self.inner.lock().unwrap().retained}
     pub fn enable_full_preload(&self)->bool{
         let mut x=self.inner.lock().unwrap();

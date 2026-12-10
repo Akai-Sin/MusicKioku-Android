@@ -58,4 +58,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Raw PCM lifecycle | Release-on-pause with heard position, serialized reopen on resume/seek/track change and stale-request protection (CI 48657989978 passed) | Android USB lease release, physical rate changes and exact output verification; raw gapless not implemented |
 
-| Phase 3 range buffer | Original PC block geometry and FLAC STREAMINFO parser; bounded Android range claim/read/seek/cancel adapter (CI pending) | HTTP range validation and producer, segmented DASH/HLS, decoder integration, lossless playback and device verification |
+| Phase 3 range buffer | Original PC block geometry and FLAC STREAMINFO parser; bounded Android range claim/read/seek/cancel adapter (CI 48669668745 passed) | HTTP range validation and producer, segmented DASH/HLS, decoder integration, lossless playback and device verification |
+
+| HTTP range producer | Strict HTTPS 206/ETag/length validation, four Android workers, desktop backoff and bounded JNI handles (CI pending) | Native reader/decoder integration, real network/Android cancellation, broader server compatibility and segmented formats |

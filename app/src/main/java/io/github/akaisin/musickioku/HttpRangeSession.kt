@@ -1,0 +1,139 @@
+package io.github.akaisin.musickioku
+
+import java.io.IOException
+import java.net.URI
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.HttpsURLConnection
+
+/** Worker-only transport for an explicitly supplied, authorized HTTPS file.
+ * No provider discovery, redirects, credential injection or playback selection.
+ * A strong validator is required so ranges cannot combine different revisions.
+ */
+internal class HttpRangeSession private constructor(
+    private val url:URL,private val tag:String,val total:Long,val handle:Long
+):AutoCloseable{
+    private val closed=AtomicBoolean(false)
+    private val connections=ConcurrentHashMap.newKeySet<HttpsURLConnection>()
+    private val pool=Executors.newFixedThreadPool(4){r->Thread(r,"MusicKioku-Range").apply{isDaemon=true}}
+    private fun alive()=!closed.get()&&NativeRangeTransport.alive(handle)
+    fun promote()=alive()&&NativeRangeTransport.promote(handle)
+    private fun start(){repeat(4){pool.execute{worker()}}}
+    private fun worker(){
+        val claim=LongArray(4)
+        try{
+            while(alive()){
+                when(NativeRangeTransport.claim(handle,claim)){
+                    -1->return
+                    0->{Thread.sleep(50);continue}
+                    1->Unit
+                    else->throw Fatal()
+                }
+                val range=HttpRangePolicy.Range(claim[1],claim[2],total)
+                var retry=0
+                while(alive()){
+                    try{
+                        val data=fetch(range)
+                        if(!alive())return
+                        if(!NativeRangeTransport.publish(handle,claim[0],claim[1],claim[2],claim[3],data))throw Fatal()
+                        break
+                    }catch(e:IOException){
+                        if(!alive())return
+                        if(e is Fatal||retry>=HttpRangePolicy.RETRIES)throw e
+                        Thread.sleep(HttpRangePolicy.delayMs(++retry))
+                    }
+                }
+            }
+        }catch(_:InterruptedException){Thread.currentThread().interrupt()}
+        catch(_:Exception){if(!closed.get())NativeRangeTransport.fail(handle)}
+        catch(_:LinkageError){if(!closed.get())runCatching{NativeRangeTransport.fail(handle)}}
+    }
+    private fun fetch(range:HttpRangePolicy.Range):ByteArray{
+        val c=connection(url,range.start,range.end,tag)
+        connections.add(c)
+        try{
+            if(!alive())throw Fatal()
+            val status=c.responseCode
+            if(HttpRangePolicy.retryable(status))throw IOException("temporary range response")
+            if(!HttpRangePolicy.valid(status,header(c,"Content-Range"),header(c,"Content-Encoding"),
+                    length(c),header(c,"ETag"),range,tag))throw Fatal()
+            return body(c,(range.end-range.start+1).toInt(),::alive)
+        }finally{connections.remove(c);c.disconnect()}
+    }
+    override fun close(){
+        if(!closed.compareAndSet(false,true))return
+        NativeRangeTransport.close(handle)
+        pool.shutdownNow()
+        connections.forEach{runCatching{it.disconnect()}}
+    }
+    private class Fatal:IOException("invalid range response")
+    companion object{
+        private fun connection(url:URL,start:Long,end:Long,tag:String?):HttpsURLConnection =
+            (url.openConnection() as HttpsURLConnection).apply{
+                instanceFollowRedirects=false;useCaches=false
+                connectTimeout=5000;readTimeout=10000
+                requestMethod="GET"
+                setRequestProperty("Range","bytes=$start-$end")
+                setRequestProperty("Accept-Encoding","identity")
+                if(tag!=null)setRequestProperty("If-Range",tag)
+            }
+        private fun header(c:HttpsURLConnection,name:String):String?{
+            val values=c.headerFields.entries.filter{it.key?.equals(name,true)==true}.flatMap{it.value}
+            if(values.size>1)throw Fatal()
+            return values.singleOrNull()
+        }
+        private fun length(c:HttpsURLConnection):Long{
+            val value=header(c,"Content-Length")?:return -1
+            return value.toLongOrNull()?.takeIf{it>=0}?:throw Fatal()
+        }
+        private fun body(c:HttpsURLConnection,expected:Int,alive:()->Boolean):ByteArray{
+            if(expected !in 1..HttpRangePolicy.MAX_BLOCK)throw Fatal()
+            val data=ByteArray(expected)
+            val deadline=System.nanoTime()+15_000_000_000L
+            c.inputStream.use{input->
+                var at=0
+                while(at<expected){
+                    if(!alive()||System.nanoTime()>=deadline)throw IOException("range deadline")
+                    val n=input.read(data,at,expected-at)
+                    if(n<=0)throw IOException("short range")
+                    at+=n
+                }
+                if(!alive()||System.nanoTime()>=deadline)throw IOException("range deadline")
+                if(input.read()!=-1)throw Fatal()
+            }
+            return data
+        }
+        /** Blocking probe; invoke only on a worker. Null means use existing backend. */
+        fun open(uri:URI,headOnly:Boolean=true):HttpRangeSession?{
+            if(!NativeCore.available||uri.scheme!="https"||uri.host==null||uri.userInfo!=null||uri.fragment!=null)return null
+            var session:HttpRangeSession?=null
+            var handle=-1L
+            try{
+                val url=uri.toURL()
+                val c=connection(url,0,0,null)
+                val info=try{
+                    val status=c.responseCode
+                    val r=HttpRangePolicy.parse(header(c,"Content-Range"))?:return null
+                    val tag=HttpRangePolicy.strongTag(header(c,"ETag"))?:return null
+                    if(r.start!=0L||r.end!=0L||!HttpRangePolicy.valid(status,header(c,"Content-Range"),
+                            header(c,"Content-Encoding"),length(c),tag,r,tag))return null
+                    body(c,1){true}
+                    r.total to tag
+                }finally{c.disconnect()}
+                handle=NativeRangeTransport.create(info.first,headOnly)
+                if(handle<=0)return null
+                session=HttpRangeSession(url,info.second,info.first,handle)
+                session.start()
+                return session
+            }catch(_:Exception){
+                if(session!=null)session.close() else if(handle>0)NativeRangeTransport.close(handle)
+                return null
+            }catch(_:LinkageError){
+                if(session!=null)runCatching{session.close()} else if(handle>0)runCatching{NativeRangeTransport.close(handle)}
+                return null
+            }
+        }
+    }
+}

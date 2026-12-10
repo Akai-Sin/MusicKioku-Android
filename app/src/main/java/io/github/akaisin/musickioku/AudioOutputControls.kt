@@ -1,0 +1,63 @@
+package io.github.akaisin.musickioku
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun AudioOutputSummary(){
+    val snapshot by AudioOutputStatus.output.collectAsState()
+    val input by AudioOutputStatus.input.collectAsState()
+    Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
+        Text("Audio output",fontWeight=FontWeight.Bold)
+        Text("Anticipated media route: ${AudioOutputMath.routeLabel(snapshot)}")
+        Text("Last sink input: ${input?.label()?:"Unknown"}")
+        Text("System default: ${snapshot.systemRate.takeIf{it>0}?.let{"$it Hz"}?:"Unknown"}",
+            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Android mixer; actual DAC format and bit-perfect playback are not verified.",
+            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+fun AudioOutputControls(){
+    val snapshot by AudioOutputStatus.output.collectAsState()
+    val input by AudioOutputStatus.input.collectAsState()
+    var show by remember{mutableStateOf(false)}
+    Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+        AudioOutputSummary()
+        OutlinedButton(onClick={show=true}){Text("Output devices & USB DAC")}
+    }
+    if(show)AlertDialog(onDismissRequest={show=false},title={Text("Audio output capabilities")},text={
+        Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+            Text("Android API ${snapshot.sdk} · Connected outputs: ${snapshot.devices.size}")
+            Text("System default buffer: ${snapshot.systemBufferFrames.takeIf{it>0}?.let{"$it frames"}?:"Unknown"} (not measured latency)")
+            if(snapshot.devices.isEmpty())Text("No output devices reported.")
+            snapshot.devices.forEach{d->
+                HorizontalDivider()
+                Text(d.name,fontWeight=FontWeight.Bold)
+                Text(d.kind + if(d.id in snapshot.anticipatedIds)" · anticipated route" else "")
+                Text("Supported rates: ${d.rates.joinToString().ifBlank{"Unspecified"}} Hz")
+                Text("Channel counts: ${d.channels.joinToString().ifBlank{"Unspecified"}}")
+                Text("Encodings: ${d.encodings.joinToString().ifBlank{"Unspecified"}}")
+                if(d.usb){
+                    Text(d.profileStatus)
+                    val matching=AudioOutputMath.exactProfiles(input,d)
+                    if(matching.isNotEmpty())Text("A reported bit-perfect profile matches the sink input rate/channels/encoding. Not proof of active bit-perfect output or matching channel layout.")
+                    d.profiles.take(32).forEach{profile->
+                        Text("${profile.pcm.label()} · ${if(profile.bitPerfect)"Bit-perfect capable" else "Default mixer"}",
+                            style=MaterialTheme.typography.bodySmall)
+                    }
+                    if(d.profiles.size>32)Text("Additional profiles omitted.")
+                }
+            }
+            Text("Capabilities are advertised by Android, not negotiated playback settings. Bluetooth codec, hardware sample rate, actual latency and bit-perfect status are unverified.",
+                style=MaterialTheme.typography.bodySmall)
+        }
+    },confirmButton={TextButton(onClick={show=false}){Text("Close")}})
+}

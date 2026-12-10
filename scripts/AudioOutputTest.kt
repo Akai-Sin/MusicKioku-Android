@@ -1,0 +1,20 @@
+package io.github.akaisin.musickioku
+fun main(){
+    check(AudioOutputMath.values(intArrayOf(0,48000,44100,48000,-1))==listOf(44100,48000))
+    check(AudioOutputMath.values(IntArray(100){it+1}).size==64)
+    val pcm=PcmDescriptor(44100,2,"PCM 24-bit packed")
+    val p=MixerProfile(pcm,true,12)
+    val d=OutputDevice(1,"USB DAC","USB audio",true,listOf(44100),listOf(2),listOf(pcm.encoding),listOf(p,p.copy(bitPerfect=false)),"")
+    check(AudioOutputMath.exactProfiles(pcm,d)==listOf(p))
+    check(AudioOutputMath.exactProfiles(pcm.copy(rate=48000),d).isEmpty())
+    check(AudioOutputMath.exactProfiles(pcm.copy(encoding="PCM 16-bit"),d).isEmpty())
+    check(AudioOutputMath.exactProfiles(pcm.copy(channels=1),d).isEmpty())
+    check(AudioOutputMath.exactProfiles(pcm,d.copy(usb=false)).isEmpty())
+    check(AudioOutputMath.exactProfiles(null,d).isEmpty())
+    check(!PcmDescriptor(-1,2,"Unknown").known)
+    check(PcmDescriptor(-1,-1,"Unknown").label()=="Unknown")
+    check(pcm.label()=="44100 Hz · 2 ch · PCM 24-bit packed")
+    check(AudioOutputMath.routeLabel(OutputSnapshot(devices=listOf(d),anticipatedIds=listOf(1)))=="USB DAC")
+    check(AudioOutputMath.routeLabel(OutputSnapshot(routeStatus="Unavailable"))=="Unavailable")
+    println("Audio output capability math: 13 checks passed")
+}

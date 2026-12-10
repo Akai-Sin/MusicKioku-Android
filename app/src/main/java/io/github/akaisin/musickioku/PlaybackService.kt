@@ -25,6 +25,7 @@ class PlaybackService : MediaSessionService() {
     private lateinit var dsp: MusicDspProcessor
     private lateinit var analysisTap: MixAnalysisTap
     private val primaryBass = BassSwapProcessor()
+    private lateinit var outputMonitor: AudioOutputMonitor
     private var crossfade: LocalCrossfade? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
@@ -33,6 +34,7 @@ class PlaybackService : MediaSessionService() {
             session?.player?.let { player ->
                 save(player)
                 (player as? ExoPlayer)?.let { equalizer.refresh(it.audioSessionId) }
+                outputMonitor.refresh()
             }
             handler.postDelayed(this, 5000L)
         }
@@ -54,17 +56,18 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
+        outputMonitor = AudioOutputMonitor(this)
         equalizer = SessionEqualizer(this)
         analysisTap = MixAnalysisTap(this)
         dsp = MusicDspProcessor(this,analysisTap)
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                DefaultAudioSink.Builder(context)
+                ReportingAudioSink(DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioProcessors(arrayOf<AudioProcessor>(dsp,primaryBass))
-                    .build()
+                    .build())
         }
         val player = ExoPlayer.Builder(this, renderers).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
@@ -132,6 +135,7 @@ class PlaybackService : MediaSessionService() {
             dsp.close()
             analysisTap.close()
         }
+        outputMonitor.close()
         session = null
         super.onDestroy()
     }

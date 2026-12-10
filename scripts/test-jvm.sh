@@ -38,3 +38,6 @@ java -jar "$work/bass.jar"
 
 kotlinc "$src/BeatGridMath.kt" scripts/BeatGridTest.kt -include-runtime -d "$work/beat.jar"
 java -jar "$work/beat.jar"
+
+kotlinc "$src/AudioOutputMath.kt" scripts/AudioOutputTest.kt -include-runtime -d "$work/output.jar"
+java -jar "$work/output.jar"

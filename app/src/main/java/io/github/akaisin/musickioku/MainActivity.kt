@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -264,7 +266,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                     item { EqualizerSettings() }
                                     item { DspControls() }
                                     item { CrossfadeControls() }
-                                    item { Text("Audio output", fontWeight=FontWeight.Bold); Text("Media3 / Android system mixer. Bit-perfect output is not implemented or verified.",color=Muted) }
+                                    item { AudioOutputControls() }
                                     item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
                                     item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions and lossless routing are not yet available. Local AutoMix is experimental.",color=Muted) }
                                 }
@@ -508,7 +510,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
             }) { Text("Find lyrics") } },
             dismissButton = { TextButton(onClick = { lyricConsent = false; lookupSong = null }) { Text("Cancel") } }
         )
-        if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column { Text(title);Text(streamInfo,color=Muted);Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");if(duration>0){val buffered=(buffer.toFloat()/duration).coerceIn(0f,1f);LinearProgressIndicator(progress={buffered},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp));Text("${(buffered*100).toInt()}% of track buffered",color=Muted)};Text("Reported media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
+        if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState())) { Text(title);Text(streamInfo,color=Muted);AudioOutputSummary();Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");if(duration>0){val buffered=(buffer.toFloat()/duration).coerceIn(0f,1f);LinearProgressIndicator(progress={buffered},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp));Text("${(buffered*100).toInt()}% of track buffered",color=Muted)};Text("Reported media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
         if(addUrl) AlertDialog(onDismissRequest={addUrl=false},title={Text("Add direct audio URL")},text={Column { OutlinedTextField(url,{url=it},label={Text("HTTPS media URL")});OutlinedTextField(urlTitle,{urlTitle=it},label={Text("Title")});Text("Only direct media URLs you are authorized to access.",color=Muted) }},confirmButton={TextButton(onClick={val u=Uri.parse(url.trim());if(u.scheme=="https" && !u.host.isNullOrBlank() && u.userInfo==null){persist((library+Song(u.toString(),urlTitle.ifBlank{u.lastPathSegment?:"Audio"})).distinctBy{it.uri});url="";urlTitle="";addUrl=false}else error="Enter a valid HTTPS audio URL."}){Text("Add")}},dismissButton={TextButton(onClick={addUrl=false}){Text("Cancel")}})
         if(error.isNotBlank()) AlertDialog(onDismissRequest={error=""},title={Text("MusicKioku")},text={Text(error)},confirmButton={TextButton(onClick={error=""}){Text("OK")}})
     }

@@ -12,14 +12,19 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
+@androidx.media3.common.util.UnstableApi
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var stateStore: PlaybackStateStore
+    private lateinit var equalizer: SessionEqualizer
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
     private val checkpoint = object : Runnable {
         override fun run() {
-            session?.player?.let { save(it) }
+            session?.player?.let { player ->
+                save(player)
+                (player as? ExoPlayer)?.let { equalizer.refresh(it.audioSessionId) }
+            }
             handler.postDelayed(this, 5000L)
         }
     }
@@ -39,6 +44,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
+        equalizer = SessionEqualizer(this)
         val player = ExoPlayer.Builder(this).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -63,6 +69,10 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(intent).build()
         player.addListener(listener)
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) { equalizer.refresh(audioSessionId) }
+        })
+        equalizer.refresh(player.audioSessionId)
         handler.postDelayed(checkpoint, 5000L)
     }
 
@@ -88,6 +98,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(checkpoint)
+        equalizer.close()
         session?.let {
             it.player.removeListener(listener)
             save(it.player)

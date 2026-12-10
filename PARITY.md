@@ -2,13 +2,13 @@
 
 | PC feature | Android source preview | Required before parity |
 |---|---|---|
-| Native home/library/search per provider | Local library; experimental guest YouTube Music native song catalog search and official-app handoff; Spotify OAuth PKCE, native search and read-only liked-song first page (requires registered Client ID; CI/live checks pending) | Port authenticated YTM and Spotify API/feeds, likes, playlists, uploads, radio, account-scoped state |
+| Native home/library/search per provider | Local library; experimental guest YouTube Music native song catalog search and official-app handoff; Spotify OAuth PKCE, native search and read-only liked-song first page (CI built; registered Client ID and live checks pending) | Port authenticated YTM and Spotify API/feeds, likes, playlists, uploads, radio, account-scoped state |
 | Player and queue | Media3 service/controller; local playlists, play next, queue append and reorder (CI built); paused queue/position restore and event-driven queue updates (CI built; runtime pending) | Verify real files, FLAC/Opus/AAC/HLS, route changes, headset, notifications, background lifecycle, process death/resume |
 | Song Info | Selected audio format, sample rate/channels, reported bitrate/PCM encoding when known, buffered position and percentage | PCM bit depth and actual output route, latency, source info, accurate buffer/preload and DSP telemetry |
 | Speed/pitch | Media3 playback parameters with optional Rust pitch calculation | Compare with desktop algorithms and audio quality |
 | Queue mix | Local-only artist, album and library shuffle | Port diversity/interleave and online recommendation pools, all mix modes, refresh |
 | AutoMix/crossfade | Rust BPM/duration math only, not wired into playback | PCM cue analysis, dual-stream transition, actual equal-power and bass crossover, handoff tests |
-| Bit-perfect and DSP | Not implemented; normal Android mixer | Android 14+ supported USB mixer attributes / device route checks; bypass with truthful telemetry, EQ/limiter/reverb/crossfeed |
+| Bit-perfect and DSP | 10-band desktop curve/preset UI mapped to device-session Android Equalizer (CI/runtime pending); normal Android mixer, no verified bit-perfect | Android 14+ supported USB mixer attributes / device route checks; bypass with truthful telemetry, EQ/limiter/reverb/crossfeed |
 | Lossless bridge | Not implemented | Port supported adapters, validated format and lawful download/export, priority and source switching |
 | Adaptive buffer and next-track preload | Media3 normal playback buffer only | Implement bounded preloading/invalidation and source resolver |
 | Lyrics | LRC file import, line sync and user-initiated LRCLIB cached lookup (not runtime-verified) | Provider fallback, word timings, translations/romanization and theme matching |

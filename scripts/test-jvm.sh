@@ -14,3 +14,6 @@ java -jar "$work/playlists.jar"
 
 kotlinc "$src/ResumeQueue.kt" scripts/ResumeTest.kt -include-runtime -d "$work/resume.jar"
 java -jar "$work/resume.jar"
+
+kotlinc "$src/EqualizerCurves.kt" scripts/EqTest.kt -include-runtime -d "$work/eq.jar"
+java -jar "$work/eq.jar"

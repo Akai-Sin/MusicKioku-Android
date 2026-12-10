@@ -261,9 +261,10 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                     }
                                     item { Text("Playback", fontWeight=FontWeight.Bold); Text("Speed  ${"%.2f".format(speed)}×", color=Muted); Slider(value=speed, onValueChange={speed=it; player?.setPlaybackParameters(PlaybackParameters(it, NativeCore.pitchRatio(semitones)))}, valueRange=0.5f..2f) }
                                     item { Text("Pitch  $semitones semitones", color=Muted); Slider(value=semitones.toFloat(), onValueChange={semitones=it.toInt(); player?.setPlaybackParameters(PlaybackParameters(speed, NativeCore.pitchRatio(semitones)))}, valueRange=-12f..12f, steps=23) }
+                                    item { EqualizerSettings() }
                                     item { Text("Audio output", fontWeight=FontWeight.Bold); Text("Media3 / Android system mixer. Bit-perfect output is not implemented or verified.",color=Muted) }
                                     item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
-                                    item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions, AutoMix, EQ and lossless routing are not yet available.",color=Muted) }
+                                    item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions, AutoMix and lossless routing are not yet available.",color=Muted) }
                                 }
                                 "Now Playing" -> {
                                     Heading("Now Playing")

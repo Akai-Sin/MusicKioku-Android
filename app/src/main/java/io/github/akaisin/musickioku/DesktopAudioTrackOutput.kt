@@ -35,7 +35,7 @@ internal data class NextLocalOffer(val requestId:Long,val generation:Long,val ui
     val cue:CueAnalysis?=null,val speed:Float=1f)
 
 /** Local sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
- * Not invoked by PlaybackService yet: caller must first own media audio focus,
+ * PlaybackService's compatible local path: caller must first own media audio focus,
  * stop the old player, and serialize playback commands on a dedicated worker.
  * No alternate user-facing playback mode or automatic playback is introduced.
  */
@@ -43,7 +43,7 @@ internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
-        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onManualRejected:(ManualMailbox.Request<Uri>)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
@@ -75,6 +75,9 @@ internal object DesktopAudioTrackOutput {
                 .setBufferSizeInBytes(bytes).build()
             sink=track
             if(track.state!=AudioTrack.STATE_INITIALIZED)return PcmOutputPump.Result.OUTPUT_ERROR
+            val pcmFormat=PcmDescriptor(rate,2,"PCM float32")
+            AudioOutputStatus.sinkInput(pcmFormat)
+            AudioTrackStatus.publish(AudioTrackStats(track=AudioTrackReport(pcmFormat,AudioFormat.CHANNEL_OUT_STEREO,track.bufferSizeInFrames*8,false,false)))
             if(cancelled())return PcmOutputPump.Result.CANCELLED
             var lastVolume=volume().coerceIn(0f,1f)
             track.setVolume(lastVolume)
@@ -137,6 +140,8 @@ internal object DesktopAudioTrackOutput {
                     if(!NativeMixerTransport.configureDsp(e.enabled,EqualizerCurves.normalize(e.gains).toFloatArray(),
                         e.noClip,d.limiter,d.crossfeed,d.mono,d.balance,d.reverb,d.room))return -1
                     appliedEffects=config
+                    DspStatus.publish("Desktop Rust DSP · float PCM")
+                    EqualizerStatus.publish(EqStatus(if(e.enabled)"Desktop Rust equalizer active." else "Equalizer disabled."))
                 }
                 val request=SpectrumStatus.request()
                 if(request!=spectrumRequest){
@@ -171,7 +176,7 @@ internal object DesktopAudioTrackOutput {
                             request.atMs,playing,request.fade.ms,request.fade.auto,request.fade.hold,generation!=heard.generation)
                     }?:-1L
                 }catch(_:Exception){-1L}
-                if(packed<=0)return PcmOutputPump.Control.NONE
+                if(packed<=0){onManualRejected(request);return PcmOutputPump.Control.ERROR}
                 val length=packed/2
                 val keep=packed%2==1L
                 val g=NativeMixerTransport.generation()
@@ -257,6 +262,7 @@ internal object DesktopAudioTrackOutput {
                 runCatching{track.release()}
             }
             if(nativeOpen){runCatching{NativeMixerTransport.close()};SpectrumStatus.clear()}
+            AudioTrackStatus.publish(AudioTrackStats());AudioOutputStatus.sinkInput(null)
             running.set(false)
         }
     }

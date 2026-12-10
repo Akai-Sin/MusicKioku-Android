@@ -62,3 +62,6 @@ java -jar "$work/manual-handoff.jar"
 
 kotlinc "$src/SourceCompatibility.kt" scripts/SourceCompatibilityTest.kt -include-runtime -d "$work/source-compatibility.jar"
 java -jar "$work/source-compatibility.jar"
+
+kotlinc "$src/BackendProbeGate.kt" scripts/BackendProbeGateTest.kt -include-runtime -d "$work/backend-probe-gate.jar"
+java -jar "$work/backend-probe-gate.jar"

@@ -37,3 +37,5 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 | Manual track transition | Internal worker mailbox, PC-style fade/quick cut, retained or flushed AudioTrack buffer and heard-generation handoff (CI 48613559360 passed) | Older outgoing PC multi-source quick ramp, manual lead probe, source fallback and device/service verification |
 
 | Source compatibility | Shared URI policy and independent native decoder/seek preflight, bounded file region, backend decision tests (CI pending) | Integrate service routing, exclusive ownership and recoverable runtime fallback; device verification |
+
+| PlaybackService backend | Guarded automatic paused local Rust activation with positive probe, worker-exit barrier, paused Media3 fallback (CI pending) | Immediate first-play routing, other buffer modes, shuffle restore across backend, device/route/FGS validation |

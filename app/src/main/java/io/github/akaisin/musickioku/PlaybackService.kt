@@ -8,6 +8,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -24,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collect
 
 @androidx.media3.common.util.UnstableApi
@@ -44,10 +46,18 @@ class PlaybackService : MediaSessionService() {
     private var activeBuffer=BufferProfile.BALANCED
     private var trackTelemetry:AudioTrackTelemetry?=null
     private var switching=false
+    private var destroying=false
+    private var probeJob:Job?=null
+    private data class RouteKey(val items:List<MediaItem>,val index:Int,val position:Long)
+    private val probeGate=BackendProbeGate<RouteKey>()
+    private var blockedQueue:List<MediaItem>?=null
+    private var frozen:DesktopSessionPlayer?=null
+    private var fallbackReason=""
+    private val retryFallback=Runnable{reconcileBackend()}
     private var failedRequest:PlaybackOutputConfig?=null
     private val modeListener=SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
         failedRequest=null
-        handler.post { applyRequestedMode() }
+        handler.post { applyRequestedMode();reconcileBackend() }
     }
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
@@ -57,7 +67,7 @@ class PlaybackService : MediaSessionService() {
                 save(player)
                 outputMonitor.refresh()
                 usbMixer.reconcile()
-                applyRequestedMode()
+                applyRequestedMode();reconcileBackend()
             }
             handler.postDelayed(this, 5000L)
         }
@@ -69,7 +79,14 @@ class PlaybackService : MediaSessionService() {
             if(activeMode==OutputMode.HI_RES && player.playbackParameters!=PlaybackParameters.DEFAULT){
                 player.playbackParameters=PlaybackParameters.DEFAULT
             }
-            if(events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))handler.post { applyRequestedMode() }
+            if(events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)||
+                events.contains(Player.EVENT_TIMELINE_CHANGED)||
+                events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||
+                events.contains(Player.EVENT_PLAYER_ERROR)||
+                events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||
+                events.contains(Player.EVENT_POSITION_DISCONTINUITY)){
+                handler.post { applyRequestedMode();reconcileBackend() }
+            }
             if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                 events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
                 events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
@@ -118,12 +135,15 @@ class PlaybackService : MediaSessionService() {
             CrossfadeStatus.publish("Bypassed in Hi-Res mode.")
         }
     }
-    private fun modeMessage()=if(activeMode==OutputMode.HI_RES)
+    private fun modeMessage()=if(session?.player is DesktopSessionPlayer)
+        "Desktop Rust DSP: local float PCM, Android mixer."
+        else if(activeMode==OutputMode.HI_RES)
         "Hi-Res preferred: float PCM where supported; app DSP, EQ and crossfade bypassed."
         else "Standard DSP playback."
     private fun applyRequestedMode(){
         val current=session ?: return
-        if(switching)return
+        if(switching||destroying)return
+        if(current.player is DesktopSessionPlayer){reconcileBackend();return}
         val old=current.player as? ExoPlayer ?: return
         val requested=modeSettings.load()
         val requestedBuffer=modeSettings.buffer()
@@ -174,6 +194,137 @@ class PlaybackService : MediaSessionService() {
         }finally{switching=false}
     }
 
+    private fun playlist(player:Player)=List(player.mediaItemCount){player.getMediaItemAt(it)}
+    private fun localQueue(items:List<MediaItem>):Boolean=items.isNotEmpty()&&items.all{item->
+        val local=item.localConfiguration
+        local!=null&&SourceCompatibility.localCandidate(local.uri.scheme,local.uri.authority)&&
+            local.drmConfiguration==null&&local.adsConfiguration==null&&local.subtitleConfigurations.isEmpty()
+    }
+    private fun eligibleMode():Boolean=activeMode==OutputMode.DSP&&activeBuffer==BufferProfile.BALANCED&&
+        modeSettings.load()==activeMode&&modeSettings.buffer()==activeBuffer&&!PreloadSettings(this).enabled()
+    private fun routeKey(old:ExoPlayer):RouteKey?{
+        if(old.playWhenReady||old.isPlaying||old.shuffleModeEnabled||old.playerError!=null||
+            !NativeCore.available||!eligibleMode()||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
+        val items=playlist(old)
+        if(!localQueue(items)||items==blockedQueue||old.currentMediaItemIndex !in items.indices)return null
+        return RouteKey(items,old.currentMediaItemIndex,old.currentPosition.coerceAtLeast(0))
+    }
+    private fun cancelProbe(){
+        probeJob?.cancel();probeJob=null;probeGate.reset()
+    }
+    private fun reconcileBackend(){
+        if(switching||destroying)return
+        val current=session?:return
+        val old=current.player
+        if(old is DesktopSessionPlayer){
+            val items=playlist(old)
+            val problem=when{
+                old===frozen->fallbackReason
+                old.playerError!=null->"Rust source or output failed; Media3 fallback."
+                !localQueue(items)->"Queue includes an unsupported source; Media3 fallback."
+                !eligibleMode()&&!old.playWhenReady->"Output configuration changed."
+                else->null
+            }
+            if(problem!=null){
+                if(frozen!==old){
+                    if(old.playerError!=null||!localQueue(items))blockedQueue=items
+                    fallbackReason=problem;frozen=old;old.freezeForHandoff()
+                }
+                if(!old.outputStopped){
+                    handler.removeCallbacks(retryFallback);handler.postDelayed(retryFallback,100L)
+                    return
+                }
+                fallbackToMedia3(old)
+            }
+            return
+        }
+        if(old !is ExoPlayer)return
+        val key=routeKey(old)
+        if(key==null){if(probeJob!=null)cancelProbe();return}
+        val ticket=probeGate.begin(key)?:return
+        probeJob?.cancel()
+        probeJob=outputScope.launch{
+            val uri=key.items[key.index].localConfiguration?.uri?:return@launch
+            val format=DesktopSourceProbe.inspect(this@PlaybackService,uri,key.position)
+            if(destroying||session?.player!==old||!probeGate.accept(ticket,routeKey(old)))return@launch
+            probeJob=null
+            if(SourceCompatibility.choose(NativeCore.available,true,true,format,key.position,false)==
+                SourceCompatibility.Backend.RUST_LOCAL)activateRust(old,key)
+        }
+    }
+    private fun activateRust(old:ExoPlayer,key:RouteKey){
+        val current=session?:return
+        if(current.player!==old||routeKey(old)!=key)return
+        switching=true
+        var replacement:DesktopSessionPlayer?=null
+        try{
+            val next=DesktopSessionPlayer(this)
+            replacement=next
+            next.setMediaItems(key.items,key.index,key.position)
+            next.repeatMode=old.repeatMode
+            next.playbackParameters=old.playbackParameters
+            next.volume=old.volume
+            // Both players remain paused until an explicit Play. Close the
+            // shadow player and release the Exo sink before native preparation.
+            crossfade?.close();crossfade=null
+            preloader?.close();preloader=null
+            old.removeListener(listener);detachTelemetry(old)
+            try{current.setPlayer(next)}catch(e:Exception){attach(old);throw e}
+            replacement=null
+            old.release()
+            next.addListener(listener)
+            AudioOutputStatus.sinkInput(null)
+            DspStatus.publish("Desktop Rust DSP: waiting for local PCM.")
+            EqualizerStatus.publish(EqStatus("Waiting for native PCM."))
+            CrossfadeStatus.publish("Desktop Rust mixer.")
+            PreloadStatus.publish(PreloadReport("Native next-source preparation."))
+            save(next)
+            OutputModeStatus.publish(OutputModeState(activeMode,activeMode,modeMessage(),activeBuffer,activeBuffer))
+        }catch(_:Exception){
+            replacement?.let{runCatching{it.release()}}
+            blockedQueue=key.items
+        }finally{switching=false}
+    }
+    private fun fallbackToMedia3(old:DesktopSessionPlayer){
+        val current=session?:return
+        if(current.player!==old||!old.outputStopped)return
+        switching=true
+        var replacement:ExoPlayer?=null
+        try{
+            val items=playlist(old)
+            val index=old.currentMediaItemIndex
+            val requested=modeSettings.load();val buffer=modeSettings.buffer()
+            val params=requested.playback(old.playbackParameters.speed,old.playbackParameters.pitch)
+            val next=createPlayer(requested,buffer)
+            replacement=next
+            if(index in items.indices)next.setMediaItems(items,index,old.currentPosition.coerceAtLeast(0))
+            next.repeatMode=old.repeatMode
+            if(old.shuffleModeEnabled&&items.isNotEmpty()){
+                // Rust timeline is already physically shuffled. Preserve the
+                // visible order rather than randomizing it a second time.
+                next.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(
+                    IntArray(items.size){it},System.nanoTime()))
+                next.shuffleModeEnabled=true
+            }
+            next.playbackParameters=PlaybackParameters(params.first,params.second)
+            next.volume=old.volume;next.playWhenReady=false
+            old.removeListener(listener)
+            try{current.setPlayer(next)}catch(e:Exception){old.addListener(listener);throw e}
+            replacement=null
+            activeMode=requested;activeBuffer=buffer
+            old.release();frozen=null
+            AudioOutputStatus.sinkInput(null);AudioTrackStatus.publish(AudioTrackStats())
+            attach(next);save(next)
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,fallbackReason+" Press Play to resume.",buffer,activeBuffer))
+            probeGate.reset()
+        }catch(_:Exception){
+            replacement?.let{runCatching{it.release()}}
+            OutputModeStatus.publish(OutputModeState(modeSettings.load(),activeMode,
+                "Output handoff failed; playback remains stopped.",modeSettings.buffer(),activeBuffer))
+            // Retry only on the normal checkpoint or a user settings change.
+        }finally{switching=false}
+    }
+
     override fun onCreate() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
@@ -210,6 +361,7 @@ class PlaybackService : MediaSessionService() {
         modeSettings.prefs.registerOnSharedPreferenceChangeListener(modeListener)
         OutputModeStatus.publish(OutputModeState(activeMode,activeMode,modeMessage(),activeBuffer,activeBuffer))
         handler.postDelayed(checkpoint, 5000L)
+        handler.post{reconcileBackend()}
     }
 
     private fun save(player: Player) {
@@ -233,6 +385,7 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        destroying=true;cancelProbe()
         handler.removeCallbacksAndMessages(null)
         modeSettings.prefs.unregisterOnSharedPreferenceChangeListener(modeListener)
         crossfade?.close()

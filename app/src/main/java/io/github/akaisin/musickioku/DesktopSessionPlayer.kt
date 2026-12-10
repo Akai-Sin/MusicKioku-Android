@@ -23,8 +23,8 @@ import kotlinx.coroutines.*
 
 /** MediaSession-facing bridge for the local Rust transport.
  * Construct on main and release before another player owns output.
- * Deliberately not selected by PlaybackService until DSP/settings, tempo,
- * gapless/crossfade, unsupported-source fallback and route recovery are ready.
+ * Selected by PlaybackService for conservatively preflighted, paused local queues.
+ * The service owns exclusive output handoff and fallback.
  */
 @UnstableApi
 internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.getMainLooper()) {
@@ -55,6 +55,16 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private var level=1f
     private var params=PlaybackParameters.DEFAULT
     private var disposed=false
+    private var frozen=false
+    internal val outputStopped get()=engine.outputStopped
+    /** Freeze without losing the queue. The service must wait for worker exit
+     * before handing output ownership to another player. Main looper only. */
+    internal fun freezeForHandoff(){
+        if(frozen)return
+        frozen=true;wantPlay=false;prepared=false
+        active=null;clearCue();engine.offerNext(null);engine.close();status=Player.STATE_IDLE
+        dropFocus();invalidateState()
+    }
     private val noisy=object:BroadcastReceiver(){
         override fun onReceive(context:Context?,intent:Intent?){
             if(!disposed&&intent?.action==AudioManager.ACTION_AUDIO_BECOMING_NOISY){
@@ -88,7 +98,13 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
                             dropFocus()
                         }
                     }
-                    PlaybackCommands.State.ERROR,PlaybackCommands.State.CLOSED->fail("Rust playback failed")
+                    PlaybackCommands.State.ERROR,PlaybackCommands.State.CLOSED->{
+                        engine.rejectedSelection(s.id)?.let{r->
+                            val i=queue.items.indexOfFirst{it.uid==r.uid}
+                            if(i>=0){queue.select(i);pos=r.atMs;duration=0}
+                        }
+                        fail("Rust playback failed")
+                    }
                     else->Unit
                 }
             }
@@ -140,6 +156,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         cueKey=null;cueJob?.cancel();cueJob=null;cueAnalysis=null
     }
     private fun refreshNext(){
+        if(frozen)return
         val id=active
         val candidate=queue.peekNext(repeat)
         val uri=candidate?.item?.localConfiguration?.uri
@@ -178,6 +195,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         dropFocus()
     }
     private fun startSelected(){
+        if(frozen)return
         val uri=queue.current?.item?.localConfiguration?.uri
         if(uri==null||!SourceCompatibility.localCandidate(uri.scheme,uri.authority)||!NativeCore.available){
             fail("Unsupported local Rust source");return
@@ -204,7 +222,8 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
                 .setIsSeekable(d!=C.TIME_UNSET).build()
         }
         val available=Player.Commands.Builder().addAll(
-            Player.COMMAND_PLAY_PAUSE,Player.COMMAND_PREPARE,Player.COMMAND_STOP,
+            Player.COMMAND_PLAY_PAUSE,Player.COMMAND_PREPARE,Player.COMMAND_STOP,Player.COMMAND_RELEASE,
+            Player.COMMAND_GET_AUDIO_ATTRIBUTES,
             Player.COMMAND_GET_CURRENT_MEDIA_ITEM,Player.COMMAND_GET_TIMELINE,Player.COMMAND_GET_METADATA,
             Player.COMMAND_SET_MEDIA_ITEM,Player.COMMAND_CHANGE_MEDIA_ITEMS,
             Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,Player.COMMAND_SEEK_TO_DEFAULT_POSITION,
@@ -225,6 +244,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
             .setTotalBufferedDurationMs(PositionSupplier.ZERO).build()
     }
     override fun handleSetPlayWhenReady(playWhenReady:Boolean):ListenableFuture<*>{
+        if(frozen)return done()
         reason=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
         if(!playWhenReady)pauseFor(reason)
         else if(queue.current!=null&&takeFocus()){
@@ -235,6 +255,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         return done()
     }
     override fun handlePrepare():ListenableFuture<*>{
+        if(frozen)return done()
         if(queue.current!=null&&active==null){
             if(status==Player.STATE_ENDED)pos=0
             startSelected()

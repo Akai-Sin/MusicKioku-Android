@@ -15,6 +15,10 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     private val commands=PlaybackCommands<Uri>()
     private val seeks=SeekMailbox<Uri>()
     private val manuals=ManualMailbox<Uri>()
+    @Volatile private var rejectedManual:ManualMailbox.Request<Uri>?=null
+    private var closing=false
+    val outputStopped get()=!worker.isAlive
+    fun rejectedSelection(id:Long)=rejectedManual?.takeIf{it.playbackId==id}
     fun cancelManual(){manuals.clear()}
     val state get()=commands.snapshot
     @Volatile private var immediatePause=false
@@ -33,7 +37,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     fun setVolume(v:Float){if(v.isFinite())volume=v.coerceIn(0f,1f)}
     private val worker=Thread({runWorker()},"MusicKioku-RustPlayback").apply{isDaemon=true;start()}
     fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0):Boolean{
-        seeks.clear();manuals.clear();immediatePause=initiallyPaused;return commands.play(uri,rate,atMs,initiallyPaused,trackUid)
+        seeks.clear();manuals.clear();rejectedManual=null;immediatePause=initiallyPaused;return commands.play(uri,rate,atMs,initiallyPaused,trackUid)
     }
     fun pause(immediate:Boolean=false):Boolean{
         // Do not downgrade a safety pause with a later ordinary Pause.
@@ -55,6 +59,8 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     }
     fun stop(){seeks.clear();manuals.clear();commands.stop()}
     override fun close(){
+        if(closing)return
+        closing=true
         eqStore.prefs.unregisterOnSharedPreferenceChangeListener(settingsListener)
         dspStore.prefs.unregisterOnSharedPreferenceChangeListener(settingsListener)
         seeks.clear();manuals.clear();commands.close()
@@ -70,6 +76,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
                     tempo={tempo},effects={effects},trackUid=r.trackUid,
                     nextOffer={nextOffer?.takeIf{it.requestId==r.id}},
                     seekRequest={seeks.take(r.id)},manualRequest={manuals.take(r.id)},
+                    onManualRejected={rejectedManual=it},
                     onState={paused,heard->
                         commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,heard.positionMs,heard.durationMs,heard.uid,heard.generation)
                     })

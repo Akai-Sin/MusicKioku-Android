@@ -28,6 +28,12 @@ class SessionEqualizer(context: Context) {
     private var effect: Equalizer? = null
     private var sessionId = 0
     private var applied: EqConfig? = null
+    private var bypass=false
+    fun setBypass(value:Boolean){
+        if(bypass==value)return
+        bypass=value;applied=null
+        refresh(sessionId,true)
+    }
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         refresh(sessionId, force = true)
     }
@@ -38,6 +44,11 @@ class SessionEqualizer(context: Context) {
             releaseEffect()
             sessionId = id
             applied = null
+        }
+        if(bypass){
+            releaseEffect()
+            EqualizerStatus.publish(EqStatus("Bypassed in Hi-Res mode."))
+            return
         }
         val config = settings.load()
         if (!force && config == applied) return

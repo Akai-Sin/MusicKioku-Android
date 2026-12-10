@@ -6,6 +6,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -29,8 +31,22 @@ fun AudioOutputControls(){
     val snapshot by AudioOutputStatus.output.collectAsState()
     val input by AudioOutputStatus.input.collectAsState()
     var show by remember{mutableStateOf(false)}
+    val context=LocalContext.current
+    val settings=remember(context){OutputModeSettings(context)}
+    val mode by OutputModeStatus.state.collectAsState()
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         AudioOutputSummary()
+        Text("Playback mode",fontWeight=FontWeight.Bold)
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                Text("Prefer Hi-Res PCM")
+                Text("Float output where supported; app DSP/EQ/AutoMix off.",style=MaterialTheme.typography.bodySmall)
+            }
+            Switch(checked=mode.requested==OutputMode.HI_RES,enabled=mode.active!=null,
+                onCheckedChange={settings.save(if(it)OutputMode.HI_RES else OutputMode.DSP)})
+        }
+        Text("Active: ${mode.active?.name?:"Unavailable"} · ${mode.message}",style=MaterialTheme.typography.bodySmall)
+        Text("Pause to apply; queue and position retained, playback stays paused. Hi-Res does not mean verified bit-perfect.",style=MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick={show=true}){Text("Output devices & USB DAC")}
     }
     if(show)AlertDialog(onDismissRequest={show=false},title={Text("Audio output capabilities")},text={

@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.common.audio.AudioProcessor
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -27,6 +28,14 @@ class PlaybackService : MediaSessionService() {
     private val primaryBass = BassSwapProcessor()
     private lateinit var outputMonitor: AudioOutputMonitor
     private var crossfade: LocalCrossfade? = null
+    private lateinit var modeSettings: OutputModeSettings
+    private var activeMode=OutputMode.DSP
+    private var switching=false
+    private var failedRequest:OutputMode?=null
+    private val modeListener=SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
+        failedRequest=null
+        handler.post { applyRequestedMode() }
+    }
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
     private val checkpoint = object : Runnable {
@@ -35,6 +44,7 @@ class PlaybackService : MediaSessionService() {
                 save(player)
                 (player as? ExoPlayer)?.let { equalizer.refresh(it.audioSessionId) }
                 outputMonitor.refresh()
+                applyRequestedMode()
             }
             handler.postDelayed(this, 5000L)
         }
@@ -42,6 +52,11 @@ class PlaybackService : MediaSessionService() {
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
+            if(switching || session?.player!==player)return
+            if(activeMode==OutputMode.HI_RES && player.playbackParameters!=PlaybackParameters.DEFAULT){
+                player.playbackParameters=PlaybackParameters.DEFAULT
+            }
+            if(events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))handler.post { applyRequestedMode() }
             if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || events.contains(Player.EVENT_POSITION_DISCONTINUITY)) analysisTap.invalidate()
             if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                 events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
@@ -53,27 +68,100 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    override fun onCreate() {
-        super.onCreate()
-        stateStore = PlaybackStateStore(this)
-        outputMonitor = AudioOutputMonitor(this)
-        equalizer = SessionEqualizer(this)
-        analysisTap = MixAnalysisTap(this)
-        dsp = MusicDspProcessor(this,analysisTap)
+    private fun createPlayer(mode:OutputMode):ExoPlayer {
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                ReportingAudioSink(DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(false)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf<AudioProcessor>(dsp,primaryBass))
-                    .build())
+                enableAudioTrackPlaybackParams: Boolean): AudioSink {
+                val builder=DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(mode.floatPreferred)
+                    .setEnableAudioTrackPlaybackParams(false)
+                if(mode.usesEffects)builder.setAudioProcessors(arrayOf<AudioProcessor>(dsp,primaryBass))
+                return ReportingAudioSink(builder.build())
+            }
         }
-        val player = ExoPlayer.Builder(this, renderers).build().apply {
+        return ExoPlayer.Builder(this, renderers).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
         }
+    }
+
+    private val audioSessionListener=object:Player.Listener{
+        override fun onAudioSessionIdChanged(audioSessionId:Int){equalizer.refresh(audioSessionId)}
+    }
+    private fun attach(player:ExoPlayer){
+        equalizer.setBypass(!activeMode.usesEffects)
+        player.addListener(listener)
+        player.addListener(audioSessionListener)
+        equalizer.refresh(player.audioSessionId)
+        if(activeMode.usesEffects) crossfade=LocalCrossfade(this,player,analysisTap,primaryBass)
+        else {
+            DspStatus.publish("Bypassed in Hi-Res mode.")
+            CrossfadeStatus.publish("Bypassed in Hi-Res mode.")
+            analysisTap.invalidate()
+        }
+    }
+    private fun modeMessage()=if(activeMode==OutputMode.HI_RES)
+        "Hi-Res preferred: float PCM where supported; app DSP, EQ and crossfade bypassed."
+        else "Standard DSP playback."
+    private fun applyRequestedMode(){
+        val current=session ?: return
+        if(switching)return
+        val old=current.player as? ExoPlayer ?: return
+        val requested=modeSettings.load()
+        if(requested==activeMode){
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,modeMessage()));return
+        }
+        if(failedRequest==requested)return
+        if(!OutputModePolicy.canSwitch(activeMode,requested,old.playWhenReady)){
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,"Pause playback to apply the requested mode."));return
+        }
+        switching=true
+        var replacement:ExoPlayer?=null
+        try{
+            val items=(0 until old.mediaItemCount).map{old.getMediaItemAt(it)}
+            val index=old.currentMediaItemIndex
+            val position=old.currentPosition.coerceAtLeast(0L)
+            val parameters=requested.playback(old.playbackParameters.speed,old.playbackParameters.pitch)
+            val next=createPlayer(requested)
+            replacement=next
+            if(index in items.indices)next.setMediaItems(items,index,position)
+            next.repeatMode=old.repeatMode
+            next.shuffleModeEnabled=old.shuffleModeEnabled
+            next.playbackParameters=PlaybackParameters(parameters.first,parameters.second)
+            // Never raise user volume or auto-start a stream when changing mode.
+            crossfade?.close();crossfade=null
+            next.volume=old.volume
+            next.playWhenReady=false
+            old.removeListener(listener);old.removeListener(audioSessionListener)
+            equalizer.setBypass(true)
+            try{current.setPlayer(next)}catch(e:Exception){
+                attach(old);throw e
+            }
+            replacement=null
+            activeMode=requested
+            runCatching{old.release()}
+            AudioOutputStatus.sinkInput(null)
+            attach(next)
+            save(next)
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,modeMessage()+" Press Play to resume."))
+        }catch(_:Exception){
+            replacement?.let{runCatching{it.release()}}
+            failedRequest=requested
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,"Mode change failed; current mode retained where possible. Select current mode to retry."))
+        }finally{switching=false}
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        stateStore = PlaybackStateStore(this)
+        outputMonitor = AudioOutputMonitor(this)
+        modeSettings = OutputModeSettings(this)
+        activeMode=modeSettings.load()
+        equalizer = SessionEqualizer(this)
+        analysisTap = MixAnalysisTap(this)
+        dsp = MusicDspProcessor(this,analysisTap)
+        val player = createPlayer(activeMode)
         // Restore only items still present in the user-owned library. Do not auto-play
         // or open a network stream just because the service was recreated.
         val library = Library(this).load().associateBy { it.uri }
@@ -82,7 +170,8 @@ class PlaybackService : MediaSessionService() {
                 val items = restored.ids.mapNotNull { library[it]?.item() }
                 if (items.isNotEmpty()) {
                     player.setMediaItems(items, restored.index, restored.positionMs)
-                    player.playbackParameters = PlaybackParameters(restored.speed, restored.pitch)
+                    val params=activeMode.playback(restored.speed,restored.pitch)
+                    player.playbackParameters = PlaybackParameters(params.first,params.second)
                     player.shuffleModeEnabled = restored.shuffle
                     player.repeatMode = restored.repeat
                     player.playWhenReady = false
@@ -92,12 +181,9 @@ class PlaybackService : MediaSessionService() {
         val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         session = MediaSession.Builder(this, player).setSessionActivity(intent).build()
-        player.addListener(listener)
-        player.addListener(object : Player.Listener {
-            override fun onAudioSessionIdChanged(audioSessionId: Int) { equalizer.refresh(audioSessionId) }
-        })
-        equalizer.refresh(player.audioSessionId)
-        crossfade = LocalCrossfade(this, player, analysisTap, primaryBass)
+        attach(player)
+        modeSettings.prefs.registerOnSharedPreferenceChangeListener(modeListener)
+        OutputModeStatus.publish(OutputModeState(activeMode,activeMode,modeMessage()))
         handler.postDelayed(checkpoint, 5000L)
     }
 
@@ -122,13 +208,15 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
-        handler.removeCallbacks(checkpoint)
+        handler.removeCallbacksAndMessages(null)
+        modeSettings.prefs.unregisterOnSharedPreferenceChangeListener(modeListener)
         crossfade?.close()
         crossfade = null
         equalizer.close()
         session?.let {
             val player=it.player
             player.removeListener(listener)
+            player.removeListener(audioSessionListener)
             save(player)
             it.release()
             player.release()
@@ -136,6 +224,7 @@ class PlaybackService : MediaSessionService() {
             analysisTap.close()
         }
         outputMonitor.close()
+        OutputModeStatus.publish(OutputModeState(requested=modeSettings.load()))
         session = null
         super.onDestroy()
     }

@@ -41,3 +41,6 @@ java -jar "$work/beat.jar"
 
 kotlinc "$src/AudioOutputMath.kt" scripts/AudioOutputTest.kt -include-runtime -d "$work/output.jar"
 java -jar "$work/output.jar"
+
+kotlinc "$src/OutputMode.kt" scripts/OutputModeTest.kt -include-runtime -d "$work/mode.jar"
+java -jar "$work/mode.jar"

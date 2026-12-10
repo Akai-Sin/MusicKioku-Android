@@ -81,6 +81,8 @@ class MainActivity : ComponentActivity() {
 private fun MusicKioku(player: MediaController?, store: Library, spotify: SpotifyAccount, spotifyCallback: Boolean) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val outputMode by OutputModeStatus.state.collectAsState()
+    val effectsAvailable=outputMode.active!=OutputMode.HI_RES
     var library by remember { mutableStateOf(store.load()) }
     var playlists by remember { mutableStateOf(store.loadPlaylists()) }
     var playlistId by remember { mutableStateOf<String?>(null) }
@@ -261,11 +263,13 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                         }
                                         Text("Desktop preset palettes only; artwork effects and theme animations are not ported.",color=Muted)
                                     }
-                                    item { Text("Playback", fontWeight=FontWeight.Bold); Text("Speed  ${"%.2f".format(speed)}×", color=Muted); Slider(value=speed, onValueChange={speed=it; player?.setPlaybackParameters(PlaybackParameters(it, NativeCore.pitchRatio(semitones)))}, valueRange=0.5f..2f) }
-                                    item { Text("Pitch  $semitones semitones", color=Muted); Slider(value=semitones.toFloat(), onValueChange={semitones=it.toInt(); player?.setPlaybackParameters(PlaybackParameters(speed, NativeCore.pitchRatio(semitones)))}, valueRange=-12f..12f, steps=23) }
-                                    item { EqualizerSettings() }
-                                    item { DspControls() }
-                                    item { CrossfadeControls() }
+                                    item { Text("Playback", fontWeight=FontWeight.Bold); Text("Speed  ${"%.2f".format(speed)}×", color=Muted); Slider(value=speed, onValueChange={speed=it; player?.setPlaybackParameters(PlaybackParameters(it, NativeCore.pitchRatio(semitones)))}, valueRange=0.5f..2f,enabled=effectsAvailable) }
+                                    item { Text("Pitch  $semitones semitones", color=Muted); Slider(value=semitones.toFloat(), onValueChange={semitones=it.toInt(); player?.setPlaybackParameters(PlaybackParameters(speed, NativeCore.pitchRatio(semitones)))}, valueRange=-12f..12f, steps=23,enabled=effectsAvailable) }
+                                    if(effectsAvailable){
+                                        item { EqualizerSettings() }
+                                        item { DspControls() }
+                                        item { CrossfadeControls() }
+                                    }else item{Text("EQ, DSP and Crossfade are bypassed in Hi-Res mode; saved settings are retained.",color=Muted)}
                                     item { AudioOutputControls() }
                                     item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
                                     item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions and lossless routing are not yet available. Local AutoMix is experimental.",color=Muted) }

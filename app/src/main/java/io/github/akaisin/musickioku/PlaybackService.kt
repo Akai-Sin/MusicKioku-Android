@@ -9,6 +9,11 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.common.audio.AudioProcessor
+import android.content.Context
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -17,6 +22,7 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var stateStore: PlaybackStateStore
     private lateinit var equalizer: SessionEqualizer
+    private lateinit var dsp: MusicDspProcessor
     private val handler = Handler(Looper.getMainLooper())
     private var lastState: ResumeState? = null
     private val checkpoint = object : Runnable {
@@ -45,7 +51,17 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         stateStore = PlaybackStateStore(this)
         equalizer = SessionEqualizer(this)
-        val player = ExoPlayer.Builder(this).build().apply {
+        dsp = MusicDspProcessor(this)
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf<AudioProcessor>(dsp))
+                    .build()
+        }
+        val player = ExoPlayer.Builder(this, renderers).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
@@ -104,6 +120,7 @@ class PlaybackService : MediaSessionService() {
             save(it.player)
             it.release()
             it.player.release()
+            dsp.close()
         }
         session = null
         super.onDestroy()

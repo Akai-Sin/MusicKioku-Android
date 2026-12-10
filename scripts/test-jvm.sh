@@ -17,3 +17,6 @@ java -jar "$work/resume.jar"
 
 kotlinc "$src/EqualizerCurves.kt" scripts/EqTest.kt -include-runtime -d "$work/eq.jar"
 java -jar "$work/eq.jar"
+
+kotlinc "$src/StereoDsp.kt" scripts/DspTest.kt -include-runtime -d "$work/dsp.jar"
+java -jar "$work/dsp.jar"

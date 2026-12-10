@@ -8,7 +8,7 @@
 | Speed/pitch | Media3 playback parameters with optional Rust pitch calculation | Compare with desktop algorithms and audio quality |
 | Queue mix | Local-only artist, album and library shuffle | Port diversity/interleave and online recommendation pools, all mix modes, refresh |
 | AutoMix/crossfade | Rust BPM/duration math only, not wired into playback | PCM cue analysis, dual-stream transition, actual equal-power and bass crossover, handoff tests |
-| Bit-perfect and DSP | 10-band desktop curve/preset UI mapped to device-session Android Equalizer (CI/runtime pending); normal Android mixer, no verified bit-perfect | Android 14+ supported USB mixer attributes / device route checks; bypass with truthful telemetry, EQ/limiter/reverb/crossfeed |
+| Bit-perfect and DSP | 10-band desktop curve/preset UI mapped to device-session Android Equalizer (CI built); experimental stereo PCM16 preamp, balance and sample-peak limiter (CI pending); normal Android mixer, no verified bit-perfect | Android 14+ supported USB mixer attributes / device route checks; bypass with truthful telemetry, EQ/limiter/reverb/crossfeed |
 | Lossless bridge | Not implemented | Port supported adapters, validated format and lawful download/export, priority and source switching |
 | Adaptive buffer and next-track preload | Media3 normal playback buffer only | Implement bounded preloading/invalidation and source resolver |
 | Lyrics | LRC file import, line sync and user-initiated LRCLIB cached lookup (not runtime-verified) | Provider fallback, word timings, translations/romanization and theme matching |

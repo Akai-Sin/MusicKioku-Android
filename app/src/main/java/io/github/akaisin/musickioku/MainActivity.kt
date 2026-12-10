@@ -152,10 +152,21 @@ private fun MusicKioku(player: MediaController?, store: Library) {
         }
     }
     DisposableEffect(player) {
+        fun syncQueue(p: Player) {
+            queue = (0 until p.mediaItemCount).map { i -> p.getMediaItemAt(i).let {
+                Song(it.mediaId, it.mediaMetadata.title?.toString().orEmpty(),
+                    it.mediaMetadata.artist?.toString().orEmpty(), album = it.mediaMetadata.albumTitle?.toString().orEmpty())
+            } }
+            queueIndex = if (p.mediaItemCount > 0) p.currentMediaItemIndex else -1
+        }
         val listener = object : Player.Listener {
             override fun onPlayerError(exception: PlaybackException) { error = exception.message ?: "Playback failed" }
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
+                    events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) syncQueue(player)
+            }
         }
-        player?.addListener(listener)
+        player?.let { syncQueue(it); it.addListener(listener) }
         onDispose { player?.removeListener(listener) }
     }
     LaunchedEffect(player) {
@@ -171,13 +182,19 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                 .flatMap { group -> (0 until group.length).asSequence().filter { group.isTrackSelected(it) }.map { group.getTrackFormat(it) } }.firstOrNull()
             streamInfo = format?.let { f -> listOfNotNull(f.sampleMimeType, f.codecs,
                 f.sampleRate.takeIf { it > 0 }?.let { "${it} Hz" },
-                f.channelCount.takeIf { it > 0 }?.let { "$it channels" }).distinct().joinToString(" · ") } ?: "No audio format reported"
+                f.channelCount.takeIf { it > 0 }?.let { "$it channels" },
+                f.bitrate.takeIf { it > 0 }?.let { "${it / 1000} kbps (reported)" },
+                when(f.pcmEncoding) {
+                    C.ENCODING_PCM_16BIT -> "PCM 16-bit"
+                    C.ENCODING_PCM_24BIT -> "PCM 24-bit"
+                    C.ENCODING_PCM_32BIT -> "PCM 32-bit"
+                    C.ENCODING_PCM_FLOAT -> "PCM float"
+                    else -> null
+                }).distinct().joinToString(" · ") } ?: "No audio format reported"
             queueIndex = if (player.mediaItemCount > 0) player.currentMediaItemIndex else -1
             speed = player.playbackParameters.speed
             semitones = kotlin.math.round(12.0 * kotlin.math.log2(player.playbackParameters.pitch.toDouble())).toInt().coerceIn(-12,12)
-            queue = (0 until player.mediaItemCount).map { i -> player.getMediaItemAt(i).let {
-                Song(it.mediaId, it.mediaMetadata.title?.toString().orEmpty(), it.mediaMetadata.artist?.toString().orEmpty(), album = it.mediaMetadata.albumTitle?.toString().orEmpty())
-            } }
+
             
             delay(300)
         }
@@ -334,7 +351,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                                     LazyColumn {
                                         itemsIndexed(queue){ i,s ->
                                             SongRow(s, i==queueIndex,
-                                                { player?.let { if(queueMatches(it)){ it.seekToDefaultPosition(i);it.play() } } },
+                                                { player?.let { if(queueMatches(it)){ it.seekToDefaultPosition(i); if(it.playbackState==Player.STATE_IDLE)it.prepare();it.play() } } },
                                                 if(i!=queueIndex) {{ player?.let { if(queueMatches(it))it.removeMediaItem(i) } }} else null,
                                                 extra = {
                                                     if (i > queueIndex) {
@@ -390,7 +407,16 @@ private fun MusicKioku(player: MediaController?, store: Library) {
                 Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f).clickable{page="Now Playing"}) { Text(title.ifBlank{"No track"},maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold);Text(artist.ifBlank{"${formatTime(pos)} / ${formatTime(duration)}"},color=Muted,maxLines=1) }
                     TextButton(onClick={player?.seekToPreviousMediaItem()}, enabled=player!=null){Text("|◀")}
-                    Button(onClick={if(player?.isPlaying==true)player.pause()else player?.play()}, enabled=player!=null && queue.isNotEmpty(),contentPadding=PaddingValues(9.dp)){Text(if(playing)"Ⅱ" else "▶")}
+                    Button(onClick={
+                        player?.let { p ->
+                            if(p.playWhenReady) p.pause()
+                            else {
+                                if(p.playbackState==Player.STATE_IDLE) p.prepare()
+                                if(p.playbackState==Player.STATE_ENDED) p.seekToDefaultPosition()
+                                p.play()
+                            }
+                        }
+                    }, enabled=player!=null && queue.isNotEmpty(),contentPadding=PaddingValues(9.dp)){Text(if(playing)"Ⅱ" else "▶")}
                     TextButton(onClick={player?.seekToNextMediaItem()}, enabled=player!=null){Text("▶|")}
                 }
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.Center) {
@@ -464,7 +490,7 @@ private fun MusicKioku(player: MediaController?, store: Library) {
             }) { Text("Find lyrics") } },
             dismissButton = { TextButton(onClick = { lyricConsent = false; lookupSong = null }) { Text("Cancel") } }
         )
-        if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column { Text(title);Text(streamInfo,color=Muted);Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");Text("Decoded media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
+        if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column { Text(title);Text(streamInfo,color=Muted);Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");if(duration>0){val buffered=(buffer.toFloat()/duration).coerceIn(0f,1f);LinearProgressIndicator(progress={buffered},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp));Text("${(buffered*100).toInt()}% of track buffered",color=Muted)};Text("Reported media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
         if(addUrl) AlertDialog(onDismissRequest={addUrl=false},title={Text("Add direct audio URL")},text={Column { OutlinedTextField(url,{url=it},label={Text("HTTPS media URL")});OutlinedTextField(urlTitle,{urlTitle=it},label={Text("Title")});Text("Only direct media URLs you are authorized to access.",color=Muted) }},confirmButton={TextButton(onClick={val u=Uri.parse(url.trim());if(u.scheme=="https" && !u.host.isNullOrBlank() && u.userInfo==null){persist((library+Song(u.toString(),urlTitle.ifBlank{u.lastPathSegment?:"Audio"})).distinctBy{it.uri});url="";urlTitle="";addUrl=false}else error="Enter a valid HTTPS audio URL."}){Text("Add")}},dismissButton={TextButton(onClick={addUrl=false}){Text("Cancel")}})
         if(error.isNotBlank()) AlertDialog(onDismissRequest={error=""},title={Text("MusicKioku")},text={Text(error)},confirmButton={TextButton(onClick={error=""}){Text("OK")}})
     }

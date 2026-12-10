@@ -11,3 +11,6 @@ java -jar "$work/port.jar"
 
 kotlinc "$src/Playlists.kt" scripts/PlaylistTest.kt -include-runtime -d "$work/playlists.jar"
 java -jar "$work/playlists.jar"
+
+kotlinc "$src/ResumeQueue.kt" scripts/ResumeTest.kt -include-runtime -d "$work/resume.jar"
+java -jar "$work/resume.jar"

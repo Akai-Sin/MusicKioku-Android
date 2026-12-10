@@ -50,4 +50,8 @@ Now Playing includes an explicit LRCLIB lookup. With consent, it sends only trac
 
 ## Local playlists and queue
 
-Create/delete named playlists, add library tracks without duplicate IDs, remove playlist entries without deleting audio files, play or shuffle a playlist, play next, append and reorder queued upcoming tracks. Playlist model has 11 new JVM checks; Android UI and persistence still require device testing. CI debug APKs can have different signing keys between runs, so an update may require uninstalling the previous test build (which clears local data).
+Create/delete named playlists, add library tracks without duplicate IDs, remove playlist entries without deleting audio files, play or shuffle a playlist, play next, append and reorder queued upcoming tracks. Playlist model: 11 JVM checks passed in CI; Android UI and persistence still require device testing. CI debug APKs can have different signing keys between runs, so an update may require uninstalling the previous test build (which clears local data).
+
+## Playback resumption and stream information
+
+The service checkpoints up to 1,000 queue entries around the current track, position, repeat, shuffle toggle, speed and pitch on playback events and every five seconds. After recreation it restores available library items in a paused/idle state, with no automatic network playback. Press Play to prepare and resume. Missing library items are skipped; if the selected item is missing, the next available item is selected at its start. The exact randomized shuffle order is not persisted. State is stored in app-private preferences, with backup disabled. Queue list updates use timeline/track-change events instead of rebuilding on every 300 ms UI poll. Song Info displays reported bitrate/PCM format where available and track-buffer percentage; this is not hardware output or Bit-Perfect verification. Added 13 pure JVM resume checks; pending new CI and device testing.

@@ -23,5 +23,22 @@ fun main(){
     check(PcmOutputPump.run({if(blocks++==0)4 else 0},{_,_,n->n},{0L},{clock},{clock+=100},{false})==PcmOutputPump.Result.STALLED)
     clock=0;blocks=0;var wrap=0xffffffffL
     check(PcmOutputPump.run({if(blocks++==0)4 else 0},{_,_,n->n},{wrap},{clock},{clock+=5;wrap=(wrap+1) and 0xffffffffL},{false})==PcmOutputPump.Result.COMPLETE)
-    println("Float PCM output pump: partial writes, EOF drain, wrap, cancellation and errors passed")
+    // Pause in the middle of a partially accepted block for longer than the
+    // stall watchdog. Resume with the same PCM offset, not a fresh read.
+    var t=0L;var pause=false;var nRead=0;var nWrite=0;var written=0L;var played=0L
+    val toggles=mutableListOf<Boolean>()
+    val resume=PcmOutputPump.run({if(nRead++==0)8 else 0},{_,offset,n->
+        check(!pause)
+        if(nWrite++==0){check(offset==0);pause=true;written++;2}
+        else {check(offset==2&&n==6);written+=3;6}
+    },{played},{t},{
+        t+=1000
+        if(pause&&t>=5000)pause=false
+        if(!pause)played=written
+    },{false},paused={pause},onPause={toggles+=it})
+    check(resume==PcmOutputPump.Result.COMPLETE&&nRead==2&&written==4L)
+    check(toggles==listOf(false,true,false))
+    var cancelledAt=0L
+    check(PcmOutputPump.run({error("paused must not decode")},{_,_,_->error("paused must not write")},{0L},{cancelledAt},{cancelledAt+=100},{cancelledAt>=500},paused={true})==PcmOutputPump.Result.CANCELLED)
+    println("Float PCM output pump: partial writes, EOF drain, wrap, cancellation, pause/resume and errors passed")
 }

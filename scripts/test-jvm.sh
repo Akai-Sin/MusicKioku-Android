@@ -41,3 +41,6 @@ java -jar "$work/preload.jar"
 
 kotlinc "$src/PcmOutputPump.kt" scripts/PcmOutputTest.kt -include-runtime -d "$work/pcm-output.jar"
 java -jar "$work/pcm-output.jar"
+
+kotlinc "$src/PlaybackCommands.kt" scripts/PlaybackCommandsTest.kt -include-runtime -d "$work/playback-commands.jar"
+java -jar "$work/playback-commands.jar"

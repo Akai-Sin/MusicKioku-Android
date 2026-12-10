@@ -24,9 +24,10 @@ internal object NativeMixerTransport {
  */
 internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
-    fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:AtomicBoolean):PcmOutputPump.Result {
+    fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
+        paused:()->Boolean={false},onState:(Boolean,Long,Long)->Unit={_,_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
-        if(cancelled.get())return PcmOutputPump.Result.CANCELLED
+        if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
             uri.scheme!="content" || uri.authority !in setOf("media","com.android.providers.media.documents","com.android.externalstorage.documents"))
             return PcmOutputPump.Result.SOURCE_ERROR
@@ -42,7 +43,7 @@ internal object DesktopAudioTrackOutput {
                 NativeMixerTransport.startLocal(it.parcelFileDescriptor.fd,it.startOffset,it.length,atMs)
             }
             if(duration<=0)return PcmOutputPump.Result.SOURCE_ERROR
-            if(cancelled.get())return PcmOutputPump.Result.CANCELLED
+            if(cancelled())return PcmOutputPump.Result.CANCELLED
             val format=AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                 .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
             val minimum=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_FLOAT)
@@ -54,16 +55,28 @@ internal object DesktopAudioTrackOutput {
                 .setBufferSizeInBytes(bytes).build()
             sink=track
             if(track.state!=AudioTrack.STATE_INITIALIZED)return PcmOutputPump.Result.OUTPUT_ERROR
-            if(cancelled.get())return PcmOutputPump.Result.CANCELLED
-            track.play()
+            if(cancelled())return PcmOutputPump.Result.CANCELLED
+            var isPaused=paused()
+            var heard=atMs
+            // The current transport runs at 1x. Count heard frames, not bytes
+            // decoded or queued. Subtract the desktop limiter lookahead.
+            val delayFrames=(rate*2/1000).coerceAtLeast(2)
             return PcmOutputPump.run(NativeMixerTransport::read,
                 {pcm,offset,count->track.write(pcm,offset,count,AudioTrack.WRITE_NON_BLOCKING)},
-                {track.playbackHeadPosition.toLong()},SystemClock::elapsedRealtime,{Thread.sleep(5)},cancelled::get)
+                {track.playbackHeadPosition.toLong()},SystemClock::elapsedRealtime,{Thread.sleep(5)},cancelled,
+                paused=paused,onPause={p->
+                    if(p){if(track.playState==AudioTrack.PLAYSTATE_PLAYING)track.pause()}
+                    else track.play()
+                    isPaused=p;onState(p,heard,duration)
+                },onPlayed={frames->
+                    heard=(atMs+(frames-delayFrames).coerceAtLeast(0L)*1000L/rate).coerceAtMost(duration)
+                    onState(isPaused,heard,duration)
+                })
         }catch(_:InterruptedException){
             Thread.currentThread().interrupt()
             return PcmOutputPump.Result.CANCELLED
         }catch(_:Exception){
-            return if(cancelled.get())PcmOutputPump.Result.CANCELLED else PcmOutputPump.Result.OUTPUT_ERROR
+            return if(cancelled())PcmOutputPump.Result.CANCELLED else PcmOutputPump.Result.OUTPUT_ERROR
         }catch(_:LinkageError){
             return PcmOutputPump.Result.SOURCE_ERROR
         }finally{

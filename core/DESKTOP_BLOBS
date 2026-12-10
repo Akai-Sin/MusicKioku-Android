@@ -1,0 +1,5 @@
+2124789235e227ab433c25ab22727f9ee719289e  core/src/desktop/eq.rs
+9adf198c6017201b5f3c099736dda0e11895b23c  core/src/desktop/limiter.rs
+357886b594556e93ed442804e02d96cc8ed2eadf  core/src/desktop/stereo.rs
+3d0497defbb4d57af547f996b369a46c7086db7f  core/src/desktop/reverb.rs
+5d82718be7e97ec287bdca100631f1bec4d9ac95  core/src/desktop/spectrum.rs

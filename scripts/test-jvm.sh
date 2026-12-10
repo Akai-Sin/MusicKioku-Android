@@ -53,3 +53,6 @@ java -jar "$work/rendered-clock.jar"
 
 kotlinc "$src/RenderedClock.kt" "$src/HandoffClock.kt" scripts/HandoffClockTest.kt -include-runtime -d "$work/handoff-clock.jar"
 java -jar "$work/handoff-clock.jar"
+
+kotlinc "$src/CuePlanner.kt" scripts/CuePlannerTest.kt -include-runtime -d "$work/cue-planner.jar"
+java -jar "$work/cue-planner.jar"

@@ -27,7 +27,8 @@ internal object NativeMixerTransport {
     external fun close()
 }
 
-internal data class NextLocalOffer(val requestId:Long,val generation:Long,val uid:Long,val uri:Uri)
+internal data class NextLocalOffer(val requestId:Long,val generation:Long,val uid:Long,val uri:Uri,
+    val cue:CueAnalysis?=null,val speed:Float=1f)
 
 /** Local sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
  * Not invoked by PlaybackService yet: caller must first own media audio focus,
@@ -78,7 +79,9 @@ internal object DesktopAudioTrackOutput {
             var heard=clock.heard(0)
             var generation=1L
             var attempted:NextLocalOffer?=null
-            var prepared:Pair<NextLocalOffer,Long>?=null
+            data class Prepared(val offer:NextLocalOffer,val length:Long,val lead:Long)
+            var prepared:Prepared?=null
+            var sourceDuration=duration
             var appliedEffects:RustEffects?=null
             var spectrumRequest:SpectrumStatus.Request?=null
             var spectrumReady=false
@@ -94,19 +97,24 @@ internal object DesktopAudioTrackOutput {
                 prepared=null;attempted=desired
                 if(desired==null||desired.uri.scheme!="content"||desired.uri.authority !in setOf(
                         "media","com.android.providers.media.documents","com.android.externalstorage.documents"))return true
-                // For this migration stage, use EOF handoff only. Cue-based
-                // overlap is connected separately; no alternate fade policy.
-                val length=try{
+                val schedule=desired.cue?.let{
+                    CuePlanner.schedule(sourceDuration,NativeMixerTransport.positionMs(),tempo().speed,it)
+                }
+                fun prepare(s:CueSchedule?):Long=try{
                     context.contentResolver.openAssetFileDescriptor(desired.uri,"r")?.use{
                         if(it.length<=0L||it.startOffset<0L)-1L
-                        else NativeMixerTransport.prepareNextLocal(generation,it.parcelFileDescriptor.fd,it.startOffset,it.length,0L,0,false,false,0L)
+                        else NativeMixerTransport.prepareNextLocal(generation,it.parcelFileDescriptor.fd,it.startOffset,it.length,
+                            s?.leadMs?:0L,s?.fadeMs?:0,s?.auto?:false,s?.hold?:false,s?.triggerMs?:0L)
                     }?:-1L
                 }catch(_:Exception){-1L}
+                var used=schedule
+                var length=prepare(used)
+                if(length<=0&&used!=null){used=null;length=prepare(null)}
                 if(cancelled())return false
                 if(length>0){
                     if(nextOffer()!=desired){
                         if(!NativeMixerTransport.clearNext(generation))return false
-                    }else prepared=desired to length
+                    }else prepared=Prepared(desired,length,used?.leadMs?:0L)
                 }
                 return true
             }
@@ -134,9 +142,9 @@ internal object DesktopAudioTrackOutput {
                 if(n>0){
                     val g=NativeMixerTransport.generation()
                     if(g!=generation){
-                        val (offer,length)=prepared?:return -1
-                        if(!clock.begin(g,offer.uid,length,NativeMixerTransport.transitionFrame(),0L))return -1
-                        generation=g;prepared=null;attempted=null
+                        val (offer,length,lead)=prepared?:return -1
+                        if(!clock.begin(g,offer.uid,length,NativeMixerTransport.transitionFrame(),lead))return -1
+                        sourceDuration=length;generation=g;prepared=null;attempted=null
                     }
                     if(!clock.record(n/2,NativeMixerTransport.positionMs()))return -1
                 }

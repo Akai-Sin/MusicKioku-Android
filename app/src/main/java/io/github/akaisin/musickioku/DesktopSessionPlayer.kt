@@ -19,6 +19,7 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.*
 
 /** MediaSession-facing bridge for the local Rust transport.
  * Construct on main and release before another player owns output.
@@ -38,6 +39,13 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private var prepared=false
     private var active:Long?=null
     private var heardGeneration=1L
+    private val cueScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private val cueIo=Dispatchers.IO.limitedParallelism(1)
+    private val fadeSettings=CrossfadeSettings(app)
+    private data class CueKey(val offer:NextLocalOffer,val current:android.net.Uri,val duration:Long,val config:CrossfadeConfig)
+    private var cueKey:CueKey?=null
+    private var cueJob:Job?=null
+    private var cueAnalysis:CueAnalysis?=null
     private var status=Player.STATE_IDLE
     private var reason=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
     private var pos=0L
@@ -121,15 +129,41 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private fun pauseFor(why:Int){
         wantPlay=false;reason=why;engine.pause();dropFocus()
     }
+    private fun clearCue(){
+        cueKey=null;cueJob?.cancel();cueJob=null;cueAnalysis=null
+    }
     private fun refreshNext(){
         val id=active
         val candidate=queue.peekNext(repeat)
         val uri=candidate?.item?.localConfiguration?.uri
-        engine.offerNext(if(id!=null&&candidate!=null&&uri!=null)
-            NextLocalOffer(id,heardGeneration,candidate.uid,uri) else null)
+        val current=queue.current?.item?.localConfiguration?.uri
+        val offer=if(id!=null&&candidate!=null&&uri!=null)
+            NextLocalOffer(id,heardGeneration,candidate.uid,uri) else null
+        val config=fadeSettings.load()
+        // Desktop scans the last 30 seconds within 60 seconds of EOF.
+        val key=if(offer!=null&&current!=null&&duration>0&&duration-pos<=60000L&&
+            (config.enabled||config.automix))CueKey(offer,current,duration,config) else null
+        if(key!=cueKey){
+            clearCue();cueKey=key
+            if(key!=null){
+                cueJob=cueScope.launch{
+                    val found=withContext(cueIo){
+                        suspend fun <T> safe(block:suspend()->T):T?=try{block()}catch(e:CancellationException){throw e}catch(_:Exception){null}
+                        val base=if(key.config.enabled)key.config.durationMs.toInt() else 6000
+                        val tail=safe{DesktopCueProbe.tail(app,key.current,key.duration,base)}
+                        val lead=safe{DesktopCueProbe.intro(app,key.offer.uri,key.config.automix)}?:0L
+                        CueAnalysis(tail?.silenceMs?:0L,tail?.fadeMs?:0L,
+                            if(key.config.automix)tail?.transitionMs?.toInt()?:base else base,
+                            lead,key.config.automix)
+                    }
+                    if(cueKey==key&&!disposed){cueAnalysis=found;refreshNext()}
+                }
+            }
+        }
+        engine.offerNext(offer?.copy(cue=cueAnalysis?.takeIf{key!=null},speed=params.speed))
     }
     private fun stopSource(){
-        active=null;engine.offerNext(null);engine.stop()
+        active=null;clearCue();engine.offerNext(null);engine.stop()
     }
     private fun fail(message:String){
         stopSource();wantPlay=false;prepared=false;status=Player.STATE_IDLE
@@ -237,7 +271,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*>{
         val t=RustTempoRequest.from(playbackParameters.speed,playbackParameters.pitch)
         params=PlaybackParameters(t.speed,NativeCore.pitchRatio(t.semitones))
-        engine.setTempo(t)
+        engine.setTempo(t);refreshNext()
         return done()
     }
     override fun handleSetVolume(volume:Float):ListenableFuture<*>{
@@ -245,7 +279,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         return done()
     }
     override fun handleRelease():ListenableFuture<*>{
-        disposed=true;handler.removeCallbacks(poll);dropFocus()
+        disposed=true;handler.removeCallbacks(poll);clearCue();cueScope.cancel();dropFocus()
         runCatching{app.unregisterReceiver(noisy)}
         engine.close()
         return done()

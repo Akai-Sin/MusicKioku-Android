@@ -43,7 +43,7 @@ private data class Snapshot(val eq:EqConfig,val dsp:DesktopDspSettings)
 /** PCM16 adapter. Desktop EQ -> reverb -> stereo -> limiter. No Android AudioEffect EQ.
  * Suppress leading lookahead zeros and drain pending samples at EOS to retain frame count. */
 @UnstableApi
-class MusicDspProcessor(context:Context,private val analysisTap:MixAnalysisTap):BaseAudioProcessor(){
+class MusicDspProcessor(context:Context):BaseAudioProcessor(){
     private val store=DspSettings(context)
     private val eq=EqSettings(context)
     private val config=AtomicReference(Snapshot(eq.load(),store.load()))
@@ -54,6 +54,10 @@ class MusicDspProcessor(context:Context,private val analysisTap:MixAnalysisTap):
     private var discard=0
     private var pending=0
     private val samples=ShortArray(4096)
+    private val spectrumBuffer=FloatArray(24)
+    private var spectrumRequest:SpectrumStatus.Request?=null
+    private var spectrumReady=false
+    private var lastSpectrumMs=0L
     init{store.prefs.registerOnSharedPreferenceChangeListener(listener);eq.prefs.registerOnSharedPreferenceChangeListener(listener)}
     override fun onConfigure(inputAudioFormat:AudioProcessor.AudioFormat):AudioProcessor.AudioFormat =
         if(inputAudioFormat.encoding==C.ENCODING_PCM_16BIT&&inputAudioFormat.channelCount==2&&
@@ -61,11 +65,11 @@ class MusicDspProcessor(context:Context,private val analysisTap:MixAnalysisTap):
     private fun destroy(){
         if(id!=0L)runCatching{NativeDesktopDsp.destroy(id)}
         id=0L;applied=null;pending=0;discard=0
+        spectrumRequest=null;spectrumReady=false;lastSpectrumMs=0L;SpectrumStatus.clear()
     }
     override fun onFlush(){
         destroy()
         val rate=inputAudioFormat.sampleRate
-        analysisTap.flush(rate)
         if(NativeCore.available&&inputAudioFormat.encoding==C.ENCODING_PCM_16BIT&&inputAudioFormat.channelCount==2&&rate in 8000..192000){
             id=runCatching{NativeDesktopDsp.create(rate)}.getOrDefault(0L)
         }
@@ -99,7 +103,14 @@ class MusicDspProcessor(context:Context,private val analysisTap:MixAnalysisTap):
             if(id!=0L)fail()
             out.put(inputBuffer);out.flip();return
         }
-        analysisTap.observe(inputBuffer)
+        val request=SpectrumStatus.request()
+        if(request!=spectrumRequest){
+            spectrumRequest=request
+            spectrumReady=runCatching{
+                NativeDesktopDsp.setSpectrum(id,false) &&
+                    (!request.active||NativeDesktopDsp.setSpectrum(id,true))
+            }.getOrDefault(false)
+        }
         inputBuffer.order(ByteOrder.nativeOrder())
         while(inputBuffer.remaining()>=4){
             val n=minOf(samples.size,inputBuffer.remaining()/2)
@@ -115,6 +126,12 @@ class MusicDspProcessor(context:Context,private val analysisTap:MixAnalysisTap):
             discard-=skip
             pending=minOf(delay,pending+frames)
             for(i in skip*2 until n)out.putShort(samples[i])
+        }
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(id!=0L&&request.active&&spectrumReady&&now-lastSpectrumMs>=50L){
+            lastSpectrumMs=now
+            if(runCatching{NativeDesktopDsp.readSpectrum(id,spectrumBuffer)}.getOrDefault(false))
+                SpectrumStatus.publish(request,spectrumBuffer)
         }
         out.flip()
     }
@@ -133,6 +150,6 @@ class MusicDspProcessor(context:Context,private val analysisTap:MixAnalysisTap):
         }
         pending=0;out.flip()
     }
-    override fun onReset(){destroy();analysisTap.invalidate();DspStatus.publish("Waiting for decoded PCM.");EqualizerStatus.publish(EqStatus())}
+    override fun onReset(){destroy();DspStatus.publish("Waiting for decoded PCM.");EqualizerStatus.publish(EqStatus())}
     fun close(){store.prefs.unregisterOnSharedPreferenceChangeListener(listener);eq.prefs.unregisterOnSharedPreferenceChangeListener(listener);destroy()}
 }

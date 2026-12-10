@@ -271,13 +271,14 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                         item { CrossfadeControls() }
                                     }else item{Text("EQ, DSP and Crossfade are bypassed in Hi-Res mode; saved settings are retained.",color=Muted)}
                                     item { AudioOutputControls() }
-                                    item { Text("Rust core: ${if(NativeCore.available) "loaded" else "Kotlin fallback (native library unavailable)"}",color=Muted) }
+                                    item { Text("Rust core: ${if(NativeCore.available) "loaded" else "unavailable — native effects bypassed"}",color=Muted) }
                                     item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions and lossless routing are not yet available. Local AutoMix is experimental.",color=Muted) }
                                 }
                                 "Now Playing" -> {
                                     Heading("Now Playing")
                                     Text(title.ifBlank { "No song selected" }, fontSize=22.sp,fontWeight=FontWeight.Bold)
                                     Text(artist,color=Muted)
+                                    DesktopSpectrum(playing,effectsAvailable)
                                     TextButton(onClick={showInfo=true}, enabled=activeId.isNotBlank()){Text("Song Info")}
                                     Row { TextButton(enabled=activeId.isNotBlank(),onClick={lyricTarget.value=activeId; lyricPicker.launch(arrayOf("*/*"))}){Text("Import LRC")}; TextButton(enabled=selected!=null,onClick={persist(library.map{if(it.uri==activeId)it.copy(liked=!it.liked)else it})}){Text(if(selected?.liked==true)"♥ Liked" else "♡ Like")} }
                                     TextButton(

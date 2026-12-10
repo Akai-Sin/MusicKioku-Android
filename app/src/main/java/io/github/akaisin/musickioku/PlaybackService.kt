@@ -31,7 +31,6 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var stateStore: PlaybackStateStore
     private lateinit var dsp: MusicDspProcessor
-    private lateinit var analysisTap: MixAnalysisTap
     private val primaryBass = BassSwapProcessor()
     private lateinit var outputMonitor: AudioOutputMonitor
     private lateinit var usbMixer: UsbMixerPreference
@@ -71,7 +70,6 @@ class PlaybackService : MediaSessionService() {
                 player.playbackParameters=PlaybackParameters.DEFAULT
             }
             if(events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED))handler.post { applyRequestedMode() }
-            if(events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || events.contains(Player.EVENT_POSITION_DISCONTINUITY)) analysisTap.invalidate()
             if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                 events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
                 events.contains(Player.EVENT_POSITION_DISCONTINUITY) ||
@@ -113,12 +111,11 @@ class PlaybackService : MediaSessionService() {
         trackTelemetry=AudioTrackTelemetry().also{player.addAnalyticsListener(it)}
         preloader=NextTrackPreloader(this,player,activeBuffer,preloadMemory)
         player.addListener(listener)
-        if(activeMode.usesEffects) crossfade=LocalCrossfade(this,player,analysisTap,primaryBass,preloadFactory)
+        if(activeMode.usesEffects) crossfade=LocalCrossfade(this,player,primaryBass,preloadFactory)
         else {
             DspStatus.publish("Bypassed in Hi-Res mode.")
             EqualizerStatus.publish(EqStatus("Bypassed in Hi-Res mode."))
             CrossfadeStatus.publish("Bypassed in Hi-Res mode.")
-            analysisTap.invalidate()
         }
     }
     private fun modeMessage()=if(activeMode==OutputMode.HI_RES)
@@ -188,8 +185,7 @@ class PlaybackService : MediaSessionService() {
         modeSettings = OutputModeSettings(this)
         activeMode=modeSettings.load()
         activeBuffer=modeSettings.buffer()
-        analysisTap = MixAnalysisTap(this)
-        dsp = MusicDspProcessor(this,analysisTap)
+        dsp = MusicDspProcessor(this)
         val player = createPlayer(activeMode,activeBuffer)
         // Restore only items still present in the user-owned library. Do not auto-play
         // or open a network stream just because the service was recreated.
@@ -250,7 +246,6 @@ class PlaybackService : MediaSessionService() {
             it.release()
             player.release()
             dsp.close()
-            analysisTap.close()
         }
         outputScope.cancel()
         usbMixer.close()

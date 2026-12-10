@@ -21,9 +21,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class CrossfadeSettings(context: Context) {
     private val prefs=context.applicationContext.getSharedPreferences("crossfade",Context.MODE_PRIVATE)
-    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12),prefs.getBoolean("automix",false),prefs.getBoolean("intro_skip",false),prefs.getBoolean("bass_swap",false))
+    fun load()=CrossfadeConfig(prefs.getBoolean("enabled",false),prefs.getInt("seconds",6).coerceIn(1,12),prefs.getBoolean("automix",false),prefs.getBoolean("bass_swap",false))
     fun save(config: CrossfadeConfig) {
-        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).putBoolean("automix",config.automix).putBoolean("intro_skip",config.introSkip).putBoolean("bass_swap",config.bassSwap).remove("beat_align").apply()
+        prefs.edit().putBoolean("enabled",config.enabled).putInt("seconds",config.seconds.coerceIn(1,12)).putBoolean("automix",config.automix).remove("intro_skip").putBoolean("bass_swap",config.bassSwap).remove("beat_align").apply()
     }
 }
 object CrossfadeStatus {
@@ -35,7 +35,7 @@ object CrossfadeStatus {
 /** Experimental local-file overlap. The primary player remains the MediaSession owner.
  * All player operations run on the service's main looper. No stream URLs are resolved. */
 @UnstableApi
-class LocalCrossfade(private val context:Context, private val primary:ExoPlayer, private val analysisTap:MixAnalysisTap, private val primaryBass:BassSwapProcessor, private val preloadFactory:PreloadSourceFactory) {
+class LocalCrossfade(private val context:Context, private val primary:ExoPlayer, private val primaryBass:BassSwapProcessor, private val preloadFactory:PreloadSourceFactory) {
     private val handler=Handler(Looper.getMainLooper())
     private val settings=CrossfadeSettings(context)
     private val eq=EqSettings(context)
@@ -61,10 +61,11 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
     private var plannedMs=0L
     private var mixLabel=""
     private val probeScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private data class ProbeKey(val sourceIndex:Int,val sourceId:String,val nextIndex:Int,val uri:Uri,val duration:Long)
+    private data class ProbeKey(val sourceIndex:Int,val sourceId:String,val nextIndex:Int,val uri:Uri,val sourceUri:Uri,val duration:Long,val auto:Boolean,val base:Int)
     private var probeKey:ProbeKey?=null
     private var probeJob:Job?=null
     private var introMs=0L
+    private var tailCue:DesktopTailCue?=null
     private var handoffCorrected=false
     private var appliedIntroMs=0L
     private val tick=object:Runnable {
@@ -107,23 +108,28 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
     }
 
     private fun clearProbe(){
-        probeKey=null;introMs=0L;probeJob?.cancel()
+        probeKey=null;introMs=0L;tailCue=null;probeJob?.cancel()
     }
     private fun makeProbeKey(cfg:CrossfadeConfig,index:Int,id:String,next:Int,duration:Long):ProbeKey? {
         if(!local(index)||!local(next))return null
         val uri=primary.getMediaItemAt(next).localConfiguration?.uri ?: return null
-        return ProbeKey(index,id,next,uri,duration)
+        val source=primary.getMediaItemAt(index).localConfiguration?.uri ?: return null
+        return ProbeKey(index,id,next,uri,source,duration,cfg.automix,cfg.durationMs.toInt())
     }
-    private fun prepareIntro(cfg:CrossfadeConfig,index:Int,id:String,next:Int,remaining:Long,duration:Long){
-        if(!cfg.automix || !cfg.introSkip || remaining !in 1L..22000L){clearProbe();return}
+    private fun prepareCues(cfg:CrossfadeConfig,index:Int,id:String,next:Int,remaining:Long,duration:Long){
+        if(remaining !in 1L..45000L){clearProbe();return}
         val key=makeProbeKey(cfg,index,id,next,duration)?:run{clearProbe();return}
         if(probeKey==key)return
-        if(probeJob?.isCompleted==false){if(probeKey!=key)clearProbe();return}
-        probeKey=key;introMs=0L
+        if(probeJob?.isCompleted==false){clearProbe();return}
+        probeKey=key;introMs=0L;tailCue=null
         probeJob=probeScope.launch {
-            val skip=try{withContext(Dispatchers.IO){IntroProbe.detect(context,key.uri)}}
-                catch(e:CancellationException){throw e}catch(_:Exception){0L}
-            if(probeKey==key)introMs=skip.coerceIn(0L,IntroSilenceDetector.MAX_SKIP_MS)
+            val (tail,lead)=withContext(Dispatchers.IO){
+                suspend fun <T> safe(block:suspend()->T):T?=try{block()}catch(e:CancellationException){throw e}catch(_:Exception){null}
+                val tail=if(key.auto)safe{DesktopCueProbe.tail(context,key.sourceUri,key.duration,key.base)}else null
+                val lead=safe{DesktopCueProbe.intro(context,key.uri,key.auto)}?:0L
+                tail to lead
+            }
+            if(probeKey==key){tailCue=tail;introMs=lead}
         }
     }
 
@@ -165,7 +171,7 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
         if(index!=attemptedIndex || id!=attemptedId){attempted=false;attemptedIndex=index;attemptedId=id}
         if(secondary==null){
             if(attempted)return
-            if(duration!=C.TIME_UNSET)prepareIntro(cfg,index,id,next,remaining,duration)
+            if(duration!=C.TIME_UNSET)prepareCues(cfg,index,id,next,remaining,duration)
             // Plan once near the track end, not on every player poll.
             val maxFade=if(cfg.automix)maxOf(9500L,cfg.durationMs) else cfg.durationMs
             if(!local(index)||!local(next)||duration==C.TIME_UNSET||
@@ -174,17 +180,18 @@ class LocalCrossfade(private val context:Context, private val primary:ExoPlayer,
             }
             // Let an in-flight intro probe finish before allocating the shadow decoder.
             // Do not cancel/restart the same probe on each tick.
-            if(probeJob?.isCompleted==false)return
-            val stats=if(cfg.automix)analysisTap.analysis() else null
-            plannedMs=if(cfg.automix && stats!=null)NativeCore.transitionMs(cfg.durationMs.toInt(),0,stats.bpm).toLong() else cfg.durationMs
+            if(probeJob?.isCompleted==false && remaining>maxOf(500L,cfg.durationMs))return
+            if(probeJob?.isCompleted==false)clearProbe()
+            val key=makeProbeKey(cfg,index,id,next,duration)
+            val stats=tailCue.takeIf{cfg.automix&&key!=null&&probeKey==key}
+            plannedMs=stats?.transitionMs?:cfg.durationMs
             if(!CrossfadeMath.eligible(remaining,duration,plannedMs))return
             attempted=true
             mixLabel=if(cfg.automix) "AutoMix: ${stats?.bpm?.let{"${it.toInt()} BPM"} ?: "BPM unknown"}, ${plannedMs/1000f}s" else "Crossfade: ${plannedMs/1000f}s"
             sourceIndex=index;sourceId=id;targetIndex=next
             val item=primary.getMediaItemAt(next)
             targetId=item.mediaId
-            val key=makeProbeKey(cfg,index,id,next,duration)
-            appliedIntroMs=if(cfg.automix && cfg.introSkip && key!=null && probeKey==key)introMs else 0L
+            appliedIntroMs=if(key!=null && probeKey==key)introMs else 0L
             clearProbe() // the probe worker has already completed
             if(appliedIntroMs>0L)mixLabel+=" · intro skip ${appliedIntroMs} ms"
             activeConfig=cfg

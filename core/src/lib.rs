@@ -23,6 +23,9 @@ pub mod locale;
 pub use mix::{estimate_bpm_from_flux,automix_transition_ms};
 pub use desktop::tempo::pitch_ratio;
 mod automix_jni;
+pub mod cue_math;
+#[cfg(unix)]
+mod local_cues;
 
 // Label adapter only until the original i18n engine is ported; no domain logic changed.
 mod i18n {

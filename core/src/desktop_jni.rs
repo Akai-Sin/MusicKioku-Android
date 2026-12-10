@@ -52,3 +52,21 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeDesktopDsp_proces
         env.set_short_array_region(&samples,0,slice).is_ok()
     })
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeDesktopDsp_setSpectrum(_env:JNIEnv,_obj:JObject,id:jlong,on:jboolean)->jboolean{
+    safe_bool(||{
+        let Ok(mut all)=engines().lock()else{return false;};
+        let Some(e)=all.get_mut(&id)else{return false;};
+        e.set_spectrum(on!=0);true
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeDesktopDsp_readSpectrum(env:JNIEnv,_obj:JObject,id:jlong,out:JFloatArray)->jboolean{
+    safe_bool(||{
+        if env.get_array_length(&out).ok()!=Some(crate::desktop::spectrum::BARS as i32){return false;}
+        let Ok(all)=engines().lock()else{return false;};
+        let Some(e)=all.get(&id)else{return false;};
+        env.set_float_array_region(&out,0,&e.spectrum_values()).is_ok()
+    })
+}

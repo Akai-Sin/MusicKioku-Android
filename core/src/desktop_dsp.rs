@@ -1,7 +1,7 @@
 //! Android platform adapter for the desktop Bridge processing order.
 //! The DSP implementations in desktop/ are upstream bytes, not reimplementations.
-use crate::desktop::{eq, limiter, reverb, stereo};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use crate::desktop::{eq, limiter, reverb, stereo, spectrum};
+use std::sync::{Arc, atomic::{AtomicBool, AtomicU32, Ordering}};
 
 pub struct DesktopDsp {
     eq_params: Arc<eq::EqParams>,
@@ -12,6 +12,9 @@ pub struct DesktopDsp {
     stereo: stereo::Stereo,
     reverb: reverb::Reverb,
     limiter: limiter::Limiter,
+    rate:u32,
+    spectrum:Option<spectrum::Spectrum>,
+    bars:spectrum::Bars,
 }
 impl DesktopDsp {
     pub fn new(rate: u32) -> Option<Self> {
@@ -26,6 +29,7 @@ impl DesktopDsp {
             reverb: reverb::Reverb::new(reverb_params.clone(), rate),
             limiter: limiter::Limiter::new(limit.clone(), rate, 2),
             eq_params, stereo_params, reverb_params, limit,
+            rate,spectrum:None,bars:std::array::from_fn(|_|AtomicU32::new(0)),
         })
     }
     pub fn configure(&self, eq_on:bool, gains:&eq::Gains, no_clip:bool, limit:bool,
@@ -39,7 +43,19 @@ impl DesktopDsp {
         });
         self.reverb_params.set(amount.clamp(0,100) as u8,reverb::RoomSize::ALL[room.clamp(0,2) as usize]);
     }
+    pub fn set_spectrum(&mut self,on:bool){
+        if on{
+            if self.spectrum.is_none(){self.spectrum=Some(spectrum::Spectrum::new(self.rate,2));}
+        }else{
+            self.spectrum=None;
+            for b in &self.bars{b.store(0,Ordering::Relaxed);}
+        }
+    }
+    pub fn spectrum_values(&self)->[f32;spectrum::BARS]{
+        std::array::from_fn(|i|f32::from_bits(self.bars[i].load(Ordering::Relaxed)))
+    }
     pub fn frame(&mut self, frame:&mut [f32;2]) {
+        if let Some(s)=&mut self.spectrum{for &v in frame.iter(){s.push(v,&self.bars);}}
         for (c,s) in frame.iter_mut().enumerate(){*s=self.eq.process(*s,c);}
         if self.reverb.process(frame){self.limiter.boost();}
         self.stereo.process(frame);
@@ -86,6 +102,16 @@ mod tests {
         assert_eq!(&data[192..194],&[1234,-5678]);
         assert!(dsp.pcm16(&mut [0;192],true));
         assert!(!dsp.pcm16(&mut [0;3],false));
+    }
+    #[test] fn spectrum_only_when_enabled(){
+        let mut dsp=DesktopDsp::new(48000).unwrap();
+        for i in 0..2048{let v=(i as f32*0.13).sin()*0.5;dsp.frame(&mut [v,v]);}
+        assert!(dsp.spectrum_values().iter().all(|&v|v==0.0));
+        dsp.set_spectrum(true);
+        for i in 0..4096{let v=(i as f32*0.13).sin()*0.5;dsp.frame(&mut [v,v]);}
+        assert!(dsp.spectrum_values().iter().any(|&v|v>0.1));
+        dsp.set_spectrum(false);
+        assert!(dsp.spectrum_values().iter().all(|&v|v==0.0));
     }
     #[test] fn validates_rate(){assert!(DesktopDsp::new(0).is_none());assert!(DesktopDsp::new(192001).is_none());}
 }

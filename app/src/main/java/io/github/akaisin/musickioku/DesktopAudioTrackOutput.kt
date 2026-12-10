@@ -14,7 +14,7 @@ internal object NativeMixerTransport {
     external fun create(rate:Int):Boolean
     external fun startLocal(fd:Int,start:Long,len:Long,atMs:Long):Long
     external fun read(out:FloatArray):Int
-    // Internal next-source API; queue/played-generation handoff is not active yet.
+    // Internal next-source API, invoked on the output worker.
     external fun prepareNextLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,fadeMs:Int,automix:Boolean,hold:Boolean,triggerMs:Long):Long
     external fun clearNext(expected:Long):Boolean
     external fun generation():Long
@@ -27,7 +27,9 @@ internal object NativeMixerTransport {
     external fun close()
 }
 
-/** One-shot local source -> Rust Tempo/Mixer/DSP -> stereo float AudioTrack.
+internal data class NextLocalOffer(val requestId:Long,val generation:Long,val uid:Long,val uri:Uri)
+
+/** Local sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
  * Not invoked by PlaybackService yet: caller must first own media audio focus,
  * stop the old player, and serialize playback commands on a dedicated worker.
  * No alternate user-facing playback mode or automatic playback is introduced.
@@ -36,7 +38,7 @@ internal object DesktopAudioTrackOutput {
     private val running=AtomicBoolean(false)
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
         paused:()->Boolean={false},volume:()->Float={1f},
-        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},onState:(Boolean,Long,Long)->Unit={_,_,_->}):PcmOutputPump.Result {
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
@@ -72,14 +74,44 @@ internal object DesktopAudioTrackOutput {
             var lastVolume=volume().coerceIn(0f,1f)
             track.setVolume(lastVolume)
             var isPaused=paused()
-            var heard=atMs
-            val clock=RenderedClock(atMs,(rate*2/1000).coerceAtLeast(2))
+            val clock=HandoffClock(trackUid,atMs,duration,(rate*2/1000).coerceAtLeast(2))
+            var heard=clock.heard(0)
+            var generation=1L
+            var attempted:NextLocalOffer?=null
+            var prepared:Pair<NextLocalOffer,Long>?=null
             var appliedEffects:RustEffects?=null
             var spectrumRequest:SpectrumStatus.Request?=null
             var spectrumReady=false
             var lastSpectrumMs=0L
             val spectrum=FloatArray(24)
+            fun syncNext():Boolean{
+                // Limit render-ahead to one handoff. Wait until the next song
+                // is actually heard before preparing another one.
+                if(generation!=heard.generation)return true
+                val desired=nextOffer()?.takeIf{it.generation==generation}
+                if(desired==attempted)return true
+                if(prepared!=null&&!NativeMixerTransport.clearNext(generation))return false
+                prepared=null;attempted=desired
+                if(desired==null||desired.uri.scheme!="content"||desired.uri.authority !in setOf(
+                        "media","com.android.providers.media.documents","com.android.externalstorage.documents"))return true
+                // For this migration stage, use EOF handoff only. Cue-based
+                // overlap is connected separately; no alternate fade policy.
+                val length=try{
+                    context.contentResolver.openAssetFileDescriptor(desired.uri,"r")?.use{
+                        if(it.length<=0L||it.startOffset<0L)-1L
+                        else NativeMixerTransport.prepareNextLocal(generation,it.parcelFileDescriptor.fd,it.startOffset,it.length,0L,0,false,false,0L)
+                    }?:-1L
+                }catch(_:Exception){-1L}
+                if(cancelled())return false
+                if(length>0){
+                    if(nextOffer()!=desired){
+                        if(!NativeMixerTransport.clearNext(generation))return false
+                    }else prepared=desired to length
+                }
+                return true
+            }
             fun readPcm(pcm:FloatArray):Int{
+                if(!syncNext())return -1
                 val t=tempo()
                 if(t!=appliedTempo){
                     if(!NativeMixerTransport.setTempo(t.speed,t.keepPitch,t.semitones))return -1
@@ -99,7 +131,15 @@ internal object DesktopAudioTrackOutput {
                         (!request.active||NativeMixerTransport.setSpectrum(true))
                 }
                 val n=NativeMixerTransport.read(pcm)
-                if(n>0&&!clock.record(n/2,NativeMixerTransport.positionMs()))return -1
+                if(n>0){
+                    val g=NativeMixerTransport.generation()
+                    if(g!=generation){
+                        val (offer,length)=prepared?:return -1
+                        if(!clock.begin(g,offer.uid,length,NativeMixerTransport.transitionFrame(),0L))return -1
+                        generation=g;prepared=null;attempted=null
+                    }
+                    if(!clock.record(n/2,NativeMixerTransport.positionMs()))return -1
+                }
                 val now=SystemClock.elapsedRealtime()
                 if(n>0&&request.active&&spectrumReady&&now-lastSpectrumMs>=50){
                     lastSpectrumMs=now
@@ -117,10 +157,10 @@ internal object DesktopAudioTrackOutput {
                 paused=paused,onPause={p->
                     if(p){if(track.playState==AudioTrack.PLAYSTATE_PLAYING)track.pause()}
                     else track.play()
-                    isPaused=p;onState(p,heard,duration)
+                    isPaused=p;onState(p,heard)
                 },onPlayed={frames->
-                    heard=clock.heard(frames).coerceAtMost(duration)
-                    onState(isPaused,heard,duration)
+                    heard=clock.heard(frames)
+                    onState(isPaused,heard)
                 })
         }catch(_:InterruptedException){
             Thread.currentThread().interrupt()

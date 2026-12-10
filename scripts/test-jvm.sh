@@ -50,3 +50,6 @@ java -jar "$work/session-queue.jar"
 
 kotlinc "$src/RenderedClock.kt" scripts/RenderedClockTest.kt -include-runtime -d "$work/rendered-clock.jar"
 java -jar "$work/rendered-clock.jar"
+
+kotlinc "$src/RenderedClock.kt" "$src/HandoffClock.kt" scripts/HandoffClockTest.kt -include-runtime -d "$work/handoff-clock.jar"
+java -jar "$work/handoff-clock.jar"

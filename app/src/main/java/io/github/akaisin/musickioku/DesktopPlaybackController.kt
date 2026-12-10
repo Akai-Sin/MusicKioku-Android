@@ -15,6 +15,8 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     private val app=context.applicationContext
     private val commands=PlaybackCommands<Uri>()
     val state get()=commands.snapshot
+    @Volatile private var nextOffer:NextLocalOffer?=null
+    fun offerNext(offer:NextLocalOffer?){nextOffer=offer}
     @Volatile private var volume=1f
     @Volatile private var tempo=RustTempoRequest()
     private val eqStore=EqSettings(app)
@@ -27,7 +29,7 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     fun setTempo(request:RustTempoRequest){tempo=request}
     fun setVolume(v:Float){if(v.isFinite())volume=v.coerceIn(0f,1f)}
     private val worker=Thread({runWorker()},"MusicKioku-RustPlayback").apply{isDaemon=true;start()}
-    fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false)=commands.play(uri,rate,atMs,initiallyPaused)
+    fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0)=commands.play(uri,rate,atMs,initiallyPaused,trackUid)
     fun pause()=commands.pause(true)
     fun resume()=commands.pause(false)
     fun seek(atMs:Long)=commands.seek(atMs)
@@ -45,9 +47,10 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
                 previous=r.id
                 val result=DesktopAudioTrackOutput.playLocal(app,r.source,r.rate,r.atMs,
                     cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},volume={volume},
-                    tempo={tempo},effects={effects},
-                    onState={paused,pos,duration->
-                        commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,pos,duration)
+                    tempo={tempo},effects={effects},trackUid=r.trackUid,
+                    nextOffer={nextOffer?.takeIf{it.requestId==r.id}},
+                    onState={paused,heard->
+                        commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,heard.positionMs,heard.durationMs,heard.uid,heard.generation)
                     })
                 commands.finish(r.id,when(result){
                     PcmOutputPump.Result.COMPLETE->PlaybackCommands.State.ENDED

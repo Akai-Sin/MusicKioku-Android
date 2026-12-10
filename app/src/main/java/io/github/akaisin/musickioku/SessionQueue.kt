@@ -37,11 +37,15 @@ internal class SessionQueue<T> {
         index=if(found>=0)found else if(entries.isEmpty())-1 else fallback.coerceIn(0,entries.lastIndex)
     }
     /** Android Player repeat constants: OFF=0, ONE=1, ALL=2. */
+    fun peekNext(repeat:Int):Entry<T>?{
+        if(current==null)return null
+        if(repeat==1)return current
+        if(index<entries.lastIndex)return entries[index+1]
+        if(repeat==2)return entries.first()
+        return null
+    }
     fun advance(repeat:Int):Boolean{
-        if(current==null)return false
-        if(repeat==1)return true
-        if(index<entries.lastIndex){index++;return true}
-        if(repeat==2){index=0;return true}
-        return false
+        val next=peekNext(repeat)?:return false
+        return select(entries.indexOfFirst{it.uid==next.uid})
     }
 }

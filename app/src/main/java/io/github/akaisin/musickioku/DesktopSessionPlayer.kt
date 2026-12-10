@@ -37,6 +37,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private var wantPlay=false
     private var prepared=false
     private var active:Long?=null
+    private var heardGeneration=1L
     private var status=Player.STATE_IDLE
     private var reason=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
     private var pos=0L
@@ -59,6 +60,11 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
             if(disposed)return
             val s=engine.state
             if(active==s.id){
+                if(s.generation!=heardGeneration){
+                    val index=queue.items.indexOfFirst{it.uid==s.trackUid}
+                    if(index<0){fail("Queued source was removed during handoff");invalidateState();handler.postDelayed(this,100L);return}
+                    queue.select(index);heardGeneration=s.generation
+                }
                 pos=s.positionMs;duration=s.durationMs
                 when(s.state){
                     PlaybackCommands.State.PREPARING->status=Player.STATE_BUFFERING
@@ -77,6 +83,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
                     else->Unit
                 }
             }
+            refreshNext()
             invalidateState()
             handler.postDelayed(this,100L)
         }
@@ -114,8 +121,15 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     private fun pauseFor(why:Int){
         wantPlay=false;reason=why;engine.pause();dropFocus()
     }
+    private fun refreshNext(){
+        val id=active
+        val candidate=queue.peekNext(repeat)
+        val uri=candidate?.item?.localConfiguration?.uri
+        engine.offerNext(if(id!=null&&candidate!=null&&uri!=null)
+            NextLocalOffer(id,heardGeneration,candidate.uid,uri) else null)
+    }
     private fun stopSource(){
-        active=null;engine.stop()
+        active=null;engine.offerNext(null);engine.stop()
     }
     private fun fail(message:String){
         stopSource();wantPlay=false;prepared=false;status=Player.STATE_IDLE
@@ -127,13 +141,15 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         if(uri==null||uri.scheme!="content"||!NativeCore.available){
             fail("Unsupported local Rust source");return
         }
-        if(!engine.play(uri,48000,pos,initiallyPaused=!wantPlay)){
+        val uid=queue.current?.uid?:return
+        if(!engine.play(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)){
             fail("Rust controller unavailable");return
         }
-        active=engine.state.id;status=Player.STATE_BUFFERING;prepared=true;error=null
+        active=engine.state.id;heardGeneration=1L;status=Player.STATE_BUFFERING;prepared=true;error=null
+        refreshNext()
     }
     private fun changedSelection(old:Long?){
-        if(old==queue.current?.uid)return
+        if(old==queue.current?.uid){refreshNext();return}
         stopSource();pos=0;duration=0;error=null
         if(queue.current==null){
             prepared=false;wantPlay=false;status=Player.STATE_IDLE;dropFocus()
@@ -200,7 +216,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         val old=queue.current?.uid;queue.add(index,mediaItems);changedSelection(old);return done()
     }
     override fun handleMoveMediaItems(fromIndex:Int,toIndex:Int,newIndex:Int):ListenableFuture<*>{
-        queue.move(fromIndex,toIndex,newIndex);return done()
+        queue.move(fromIndex,toIndex,newIndex);refreshNext();return done()
     }
     override fun handleRemoveMediaItems(fromIndex:Int,toIndex:Int):ListenableFuture<*>{
         val old=queue.current?.uid;queue.remove(fromIndex,toIndex);changedSelection(old);return done()
@@ -216,7 +232,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         return done()
     }
     override fun handleSetRepeatMode(repeatMode:Int):ListenableFuture<*>{
-        repeat=repeatMode;return done()
+        repeat=repeatMode;refreshNext();return done()
     }
     override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*>{
         val t=RustTempoRequest.from(playbackParameters.speed,playbackParameters.pitch)

@@ -2,29 +2,29 @@ package io.github.akaisin.musickioku
 
 /** Latest-wins mailbox. The output worker alone owns native and sink resources. */
 internal class PlaybackCommands<T> {
-    data class Request<T>(val id:Long,val source:T,val rate:Int,val atMs:Long)
+    data class Request<T>(val id:Long,val source:T,val rate:Int,val atMs:Long,val trackUid:Long=0)
     enum class State { IDLE, PREPARING, PLAYING, PAUSED, ENDED, ERROR, CLOSED }
-    data class Snapshot(val id:Long=0,val state:State=State.IDLE,val positionMs:Long=0,val durationMs:Long=0)
+    data class Snapshot(val id:Long=0,val state:State=State.IDLE,val positionMs:Long=0,val durationMs:Long=0,val trackUid:Long=0,val generation:Long=1)
     private val lock=java.lang.Object()
     private var revision=0L
     private var request:Request<T>?=null
     private var paused=false
     private var closed=false
     @Volatile var snapshot=Snapshot();private set
-    fun play(source:T,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false):Boolean=synchronized(lock){
+    fun play(source:T,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0):Boolean=synchronized(lock){
         if(closed||rate !in 8000..192000||atMs<0)return@synchronized false
-        paused=initiallyPaused;replace(source,rate,atMs);true
+        paused=initiallyPaused;replace(source,rate,atMs,trackUid);true
     }
-    private fun replace(source:T,rate:Int,atMs:Long){
+    private fun replace(source:T,rate:Int,atMs:Long,trackUid:Long){
         revision++
-        request=Request(revision,source,rate,atMs)
-        snapshot=Snapshot(revision,State.PREPARING,atMs)
+        request=Request(revision,source,rate,atMs,trackUid)
+        snapshot=Snapshot(revision,State.PREPARING,atMs,trackUid=trackUid)
         lock.notifyAll()
     }
     fun seek(atMs:Long):Boolean=synchronized(lock){
         val r=request?:return@synchronized false
-        if(closed||atMs<0||(snapshot.durationMs>0&&atMs>=snapshot.durationMs))return@synchronized false
-        replace(r.source,r.rate,atMs);true
+        if(closed||snapshot.generation!=1L||atMs<0||(snapshot.durationMs>0&&atMs>=snapshot.durationMs))return@synchronized false
+        replace(r.source,r.rate,atMs,r.trackUid);true
     }
     fun pause(value:Boolean):Boolean=synchronized(lock){
         if(closed||request==null)return@synchronized false
@@ -36,11 +36,11 @@ internal class PlaybackCommands<T> {
         while(!closed&&(request==null||request!!.id<=after))lock.wait()
         if(closed)null else request
     }
-    fun report(id:Long,state:State,position:Long,duration:Long):Boolean=synchronized(lock){
-        if(closed||request?.id!=id)return@synchronized false
+    fun report(id:Long,state:State,position:Long,duration:Long,trackUid:Long?=null,generation:Long?=null):Boolean=synchronized(lock){
+        if(closed||request?.id!=id||(generation!=null&&generation<snapshot.generation))return@synchronized false
         val d=duration.coerceAtLeast(0)
         val p=position.coerceAtLeast(0).let{if(d>0)it.coerceAtMost(d)else it}
-        snapshot=Snapshot(id,state,p,d);true
+        snapshot=Snapshot(id,state,p,d,trackUid?:snapshot.trackUid,generation?:snapshot.generation);true
     }
     fun finish(id:Long,state:State){synchronized(lock){
         if(closed||request?.id!=id)return@synchronized

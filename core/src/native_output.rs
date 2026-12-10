@@ -25,19 +25,34 @@ impl Seek for AssetRegion{
         self.pos=pos as u64;Ok(self.pos)
     }
 }
+// At most one next source. Its descriptor and error state are independent
+// until handoff, so a failed/cancelled preparation cannot poison the current song.
+struct NextSource{
+    source:Box<dyn Source+Send>,
+    at:Duration,
+    failed:Arc<AtomicBool>,
+    fade_ms:u32,
+    automix:bool,
+    hold:bool,
+    trigger_ms:u64,
+}
 struct Session{
     mixer:DesktopMixer,rate:u32,started:bool,eof:bool,had_pcm:bool,
     drain_frames:usize,failed:Arc<AtomicBool>,clock:Option<Arc<AtomicU64>>,
+    outgoing_failed:Option<Arc<AtomicBool>>,next:Option<NextSource>,source_ended:bool,
+    generation:u64,rendered_frames:u64,transition_frame:u64,
 }
 impl Session{
     fn new(rate:u32)->Option<Self>{
         Some(Self{mixer:DesktopMixer::new(rate)?,rate,started:false,eof:false,had_pcm:false,
-            drain_frames:0,failed:Arc::new(AtomicBool::new(false)),clock:None})
+            drain_frames:0,failed:Arc::new(AtomicBool::new(false)),clock:None,
+            outgoing_failed:None,next:None,source_ended:false,generation:0,rendered_frames:0,transition_frame:0})
     }
     fn start<S:Source+Send+'static>(&mut self,source:S,at:Duration)->bool{
         if self.started{return false;}
         self.clock=self.mixer.start(source,at,0,false,false,Normalize::Off,None);
         self.started=self.clock.is_some();
+        if self.started{self.generation=1;}
         self.started
     }
     fn set_tempo(&self,speed:f32,keep_pitch:bool,semitones:i32)->bool{
@@ -48,21 +63,77 @@ impl Session{
         true
     }
     fn position_ms(&self)->Option<u64>{self.clock.as_ref().map(|c|c.load(Ordering::Relaxed))}
+    fn failed(&self)->bool{
+        self.failed.load(Ordering::Relaxed)||
+            self.outgoing_failed.as_ref().is_some_and(|f|f.load(Ordering::Relaxed))
+    }
+    fn queue_next(&mut self,expected:u64,next:NextSource)->bool{
+        if !self.started||self.eof||self.source_ended||self.generation!=expected||
+            next.failed.load(Ordering::Relaxed)||next.fade_ms>12000||
+            (next.fade_ms!=0&&next.fade_ms<40)||
+            !(1..=8).contains(&next.source.channels().get())||
+            !(8000..=192000).contains(&next.source.sample_rate().get()){return false;}
+        self.next=Some(next);true
+    }
+    fn clear_next(&mut self,expected:u64)->bool{
+        if self.generation!=expected{return false;}
+        self.next=None;true
+    }
+    fn activate_next(&mut self,at_eof:bool)->bool{
+        let Some(next)=self.next.take()else{return false;};
+        if next.failed.load(Ordering::Relaxed){return false;}
+        // A late transition at EOF must not fade in from silence.
+        let fade=if at_eof{0}else{next.fade_ms};
+        let Some(clock)=self.mixer.start(next.source,next.at,fade,next.automix,next.hold,Normalize::Off,None)
+            else{return false;};
+        self.outgoing_failed=if fade>0{Some(self.failed.clone())}else{None};
+        self.failed=next.failed;
+        self.clock=Some(clock);self.source_ended=false;self.generation+=1;
+        self.transition_frame=self.rendered_frames;
+        true
+    }
     fn read(&mut self,out:&mut [f32])->Option<usize>{
-        if !self.started||out.is_empty()||out.len()%2!=0||self.failed.load(Ordering::Relaxed){return None;}
+        if !self.started||out.is_empty()||out.len()%2!=0||self.failed(){return None;}
         if !self.eof{
-            let n=self.mixer.render(out);
-            if self.failed.load(Ordering::Relaxed){return None;}
-            self.had_pcm|=n>0;
-            if n<out.len(){
-                self.eof=true;
-                if self.had_pcm{self.drain_frames=(self.rate as usize*LOOKAHEAD_MS as usize/1000).max(2);}
+            // Begin a scheduled overlap only at an output block boundary.
+            // The caller computes the trigger/cue from the original PC analysis.
+            if !self.source_ended&&self.next.as_ref().is_some_and(|n|
+                n.fade_ms>0&&self.position_ms().is_some_and(|ms|ms>=n.trigger_ms)){
+                if !self.activate_next(false){return None;}
             }
-            if n>0{return Some(n);}
+            loop{
+                if self.source_ended{
+                    if self.next.is_some(){
+                        if !self.activate_next(true){return None;}
+                    }else{
+                        self.eof=true;
+                        if self.had_pcm{self.drain_frames=(self.rate as usize*LOOKAHEAD_MS as usize/1000).max(2);}
+                        break;
+                    }
+                }
+                let n=self.mixer.render(out);
+                if self.failed(){return None;}
+                self.had_pcm|=n>0;
+                self.rendered_frames+=n as u64/2;
+                if n<out.len(){self.source_ended=true;}
+                // Never mix different song-clock generations in one JNI block.
+                // If the last block was short, the next read starts the next
+                // source on the very next stereo frame without a limiter flush.
+                if n>0{return Some(n);}
+                if self.next.is_none(){continue;}
+                // An empty queued source is an error, rather than an endless loop.
+                if !self.activate_next(true){return None;}
+                let n=self.mixer.render(out);
+                if self.failed()||n==0{return None;}
+                self.had_pcm=true;self.rendered_frames+=n as u64/2;
+                if n<out.len(){self.source_ended=true;}
+                return Some(n);
+            }
         }
         let n=self.drain_frames.min(out.len()/2);
         self.mixer.drain_limiter(&mut out[..n*2]);
         self.drain_frames-=n;
+        self.rendered_frames+=n as u64;
         Some(n*2)
     }
 }
@@ -86,25 +157,12 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_cl
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_startLocal(
     _env:JNIEnv,_obj:JObject,fd:jint,start:jlong,len:jlong,at_ms:jlong)->jlong{
     catch_unwind(AssertUnwindSafe(||{
-        if fd<0||start<0||len<=0||at_ms<0{return -1;}
-        // Java keeps the descriptor open during this call. Own only the duplicate.
-        let Ok(owned)=(unsafe{BorrowedFd::borrow_raw(fd)}).try_clone_to_owned()else{return -1;};
-        let file=File::from(owned);
-        let Ok(meta)=file.metadata()else{return -1;};
-        let (start,len)=(start as u64,len as u64);
-        if !meta.is_file()||start.checked_add(len).is_none_or(|end|end>meta.len()){return -1;}
         SESSION.with(|slot|{
             let mut slot=slot.borrow_mut();
             let Some(s)=slot.as_mut()else{return -1;};
             if s.started{return -1;}
-            let reader=AssetRegion{file,start,len,pos:0,failed:s.failed.clone()};
-            let Ok(mut decoder)=rodio::Decoder::builder().with_data(reader).with_byte_len(len)
-                .with_seekable(true).with_gapless(true).build()else{return -1;};
-            let Some(duration)=decoder.total_duration()else{return -1;};
-            let at=Duration::from_millis(at_ms as u64);
-            if duration.is_zero()||duration>Duration::from_secs(12*3600)||at>=duration{return -1;}
-            if !at.is_zero()&&decoder.try_seek(at).is_err(){return -1;}
-            if s.failed.load(Ordering::Relaxed)||!s.start(decoder,at){return -1;}
+            let Some((decoder,at,duration))=open_local(fd,start,len,at_ms,s.failed.clone())else{return -1;};
+            if !s.start(decoder,at){return -1;}
             duration.as_millis() as i64
         })
     })).unwrap_or(-1)
@@ -125,6 +183,61 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_re
         })
     })).unwrap_or(-1)
 }
+// Same bounded SAF descriptor path as startLocal, with an independent error flag.
+fn open_local(fd:jint,start:jlong,len:jlong,at_ms:jlong,failed:Arc<AtomicBool>)
+    ->Option<(rodio::Decoder<AssetRegion>,Duration,Duration)>{
+    if fd<0||start<0||len<=0||at_ms<0{return None;}
+    let owned=(unsafe{BorrowedFd::borrow_raw(fd)}).try_clone_to_owned().ok()?;
+    let file=File::from(owned);
+    let meta=file.metadata().ok()?;
+    let (start,len)=(start as u64,len as u64);
+    if !meta.is_file()||start.checked_add(len)?>meta.len(){return None;}
+    let reader=AssetRegion{file,start,len,pos:0,failed:failed.clone()};
+    let mut decoder=rodio::Decoder::builder().with_data(reader).with_byte_len(len)
+        .with_seekable(true).with_gapless(true).build().ok()?;
+    let duration=decoder.total_duration()?;
+    let at=Duration::from_millis(at_ms as u64);
+    if duration.is_zero()||duration>Duration::from_secs(12*3600)||at>=duration{return None;}
+    if !at.is_zero(){decoder.try_seek(at).ok()?;}
+    if failed.load(Ordering::Relaxed){return None;}
+    Some((decoder,at,duration))
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_prepareNextLocal(
+    _env:JNIEnv,_obj:JObject,expected:jlong,fd:jint,start:jlong,len:jlong,at_ms:jlong,
+    fade_ms:jint,automix:jboolean,hold:jboolean,trigger_ms:jlong)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        if expected<=0||trigger_ms<0||!(0..=12000).contains(&fade_ms)||
+            (fade_ms>0&&fade_ms<40){return -1;}
+        SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            let Some(s)=slot.as_mut()else{return -1;};
+            if !s.started||s.eof||s.source_ended||s.generation!=expected as u64{return -1;}
+            let failed=Arc::new(AtomicBool::new(false));
+            let Some((decoder,at,duration))=open_local(fd,start,len,at_ms,failed.clone())else{return -1;};
+            let next=NextSource{source:Box::new(decoder),at,failed,fade_ms:fade_ms as u32,
+                automix:automix!=0,hold:hold!=0,trigger_ms:trigger_ms as u64};
+            if !s.queue_next(expected as u64,next){return -1;}
+            duration.as_millis() as i64
+        })
+    })).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_clearNext(
+    _env:JNIEnv,_obj:JObject,expected:jlong)->jboolean{
+    yes(||expected>0&&SESSION.with(|slot|slot.borrow_mut().as_mut().is_some_and(|s|s.clear_next(expected as u64))))
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_generation(
+    _env:JNIEnv,_obj:JObject)->jlong{
+    catch_unwind(AssertUnwindSafe(||SESSION.with(|slot|slot.borrow().as_ref().map_or(-1,|s|s.generation as i64)))).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_transitionFrame(
+    _env:JNIEnv,_obj:JObject)->jlong{
+    catch_unwind(AssertUnwindSafe(||SESSION.with(|slot|slot.borrow().as_ref().map_or(-1,|s|s.transition_frame as i64)))).unwrap_or(-1)
+}
+
 // All controls run on the same thread as render, never on the UI thread.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_setTempo(
@@ -191,6 +304,62 @@ mod tests{
         assert!(all[..192].iter().all(|&v|v==0.0));
         assert_eq!(&all[192..],input.as_slice());
         assert_eq!(s.read(&mut out),Some(0));
+    }
+    fn source(values:Vec<f32>)->SamplesBuffer{
+        SamplesBuffer::new(NonZero::new(2).unwrap(),NonZero::new(48000).unwrap(),values)
+    }
+    fn next(values:Vec<f32>,fade_ms:u32,trigger_ms:u64)->NextSource{
+        NextSource{source:Box::new(source(values)),at:Duration::ZERO,
+            failed:Arc::new(AtomicBool::new(false)),fade_ms,automix:false,hold:false,trigger_ms}
+    }
+    #[test]fn gapless_retains_dsp_and_single_limiter_delay(){
+        let mut s=Session::new(48000).unwrap();
+        let a=vec![0.25,-0.25,0.125,-0.125];
+        let b=vec![-0.5,0.5,-0.375,0.375];
+        assert!(s.start(source(a.clone()),Duration::ZERO));
+        assert!(s.queue_next(1,next(b.clone(),0,0)));
+        let mut out=[0.0;32];let mut all=Vec::new();
+        let n=s.read(&mut out).unwrap();assert_eq!(n,a.len());assert_eq!(s.generation,1);
+        all.extend_from_slice(&out[..n]);
+        let n=s.read(&mut out).unwrap();assert_eq!(n,b.len());assert_eq!(s.generation,2);
+        assert_eq!(s.transition_frame,2);
+        all.extend_from_slice(&out[..n]);
+        for _ in 0..20{let n=s.read(&mut out).unwrap();if n==0{break;}all.extend_from_slice(&out[..n]);}
+        let expected=[vec![0.0;192],a,b].concat();
+        assert_eq!(all,expected);
+        assert_eq!(s.read(&mut out),Some(0));
+    }
+    #[test]fn queued_source_generation_and_cancel(){
+        let mut s=Session::new(48000).unwrap();
+        assert!(s.start(source(vec![0.2;4096]),Duration::ZERO));
+        assert!(!s.queue_next(2,next(vec![0.3;4096],0,0)));
+        let bad=next(vec![0.3;4096],0,0);
+        bad.failed.store(true,Ordering::Relaxed);
+        assert!(!s.queue_next(1,bad));
+        assert!(s.queue_next(1,next(vec![0.3;4096],0,0)));
+        assert!(!s.clear_next(2));
+        assert!(s.next.is_some());
+        assert!(s.clear_next(1));
+        assert!(s.next.is_none());
+        let mut out=[0.0;4096];
+        assert_eq!(s.read(&mut out),Some(4096));
+        assert_eq!(s.generation,1);
+        assert_eq!(s.read(&mut out),Some(192));
+        assert_eq!(s.read(&mut out),Some(0));
+    }
+    #[test]fn scheduled_crossfade_uses_same_pcm_mixer(){
+        let mut s=Session::new(48000).unwrap();
+        assert!(s.start(source(vec![0.2;192000]),Duration::ZERO));
+        let mut warm=[0.0;9600];
+        assert_eq!(s.read(&mut warm),Some(warm.len()));
+        let trigger=s.position_ms().unwrap();
+        assert!(s.queue_next(1,next(vec![0.6;192000],1000,trigger)));
+        let mut overlap=vec![0.0;120000];
+        assert_eq!(s.read(&mut overlap),Some(120000));
+        assert_eq!(s.generation,2);
+        assert_eq!(s.transition_frame,4800);
+        assert!((overlap[48192]-0.4).abs()<0.003);
+        assert!((overlap[119999]-0.6).abs()<1e-5);
     }
     #[test]fn native_tempo_control_and_song_clock(){
         let mut s=Session::new(48000).unwrap();

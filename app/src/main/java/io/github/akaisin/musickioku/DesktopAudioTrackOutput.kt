@@ -14,6 +14,11 @@ internal object NativeMixerTransport {
     external fun create(rate:Int):Boolean
     external fun startLocal(fd:Int,start:Long,len:Long,atMs:Long):Long
     external fun read(out:FloatArray):Int
+    // Internal next-source API; queue/played-generation handoff is not active yet.
+    external fun prepareNextLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,fadeMs:Int,automix:Boolean,hold:Boolean,triggerMs:Long):Long
+    external fun clearNext(expected:Long):Boolean
+    external fun generation():Long
+    external fun transitionFrame():Long
     external fun setTempo(speed:Float,keepPitch:Boolean,semitones:Int):Boolean
     external fun positionMs():Long
     external fun configureDsp(enabled:Boolean,gains:FloatArray,noClip:Boolean,limit:Boolean,crossfeed:Int,mono:Boolean,balance:Int,reverb:Int,room:Int):Boolean

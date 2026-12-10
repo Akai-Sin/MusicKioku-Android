@@ -306,8 +306,14 @@ impl DesktopMixer{
     pub fn render(&mut self,out:&mut [f32])->usize{
         let mut n=0;
         for pair in out.chunks_exact_mut(2){
-            let Some(l)=self.output.next()else{break;};
-            let Some(r)=self.output.next()else{break;};
+            // Rodio advances sample_count even when next() returns None.
+            // Always pull both channels before deciding whether to stop.
+            // Otherwise an empty pull leaves the mixer on the right-channel
+            // phase, and a subsequently queued source cannot start there.
+            // No source can be added concurrently: start/render require &mut self.
+            let left=self.output.next();
+            let right=self.output.next();
+            let (Some(l),Some(r))=(left,right) else {break;};
             let mut frame=[l,r];
             self.dsp.frame(&mut frame);
             pair.copy_from_slice(&frame);n+=2;
@@ -374,5 +380,37 @@ mod tests{
         m.start(stereo(0.1,0.1),Duration::ZERO,0,false,false,Normalize::Off,None).unwrap();
         assert_eq!(m.render(&mut out),32);m.stop();
         assert_eq!(m.render(&mut out),0);assert_eq!(out,[0.0;32]);
+    }
+    #[test]fn restart_after_repeated_empty_pulls_and_stop(){
+        let mut m=DesktopMixer::new(48000).unwrap();
+        let mut out=vec![1.0;4097];
+        for _ in 0..3{
+            for _ in 0..3{
+                assert_eq!(m.render(&mut out),0);
+                assert!(out.iter().all(|&v|v==0.0));
+            }
+            m.start(stereo(0.25,-0.5),Duration::ZERO,0,false,false,Normalize::Off,None).unwrap();
+            assert_eq!(m.render(&mut out),4096);
+            // Check beyond the downstream limiter lookahead.
+            assert!((out[4094]-0.25).abs()<1e-5);
+            assert!((out[4095]+0.5).abs()<1e-5);
+            assert_eq!(out[4096],0.0);
+            m.stop();
+        }
+    }
+    #[test]fn restart_after_natural_eof(){
+        let mut m=DesktopMixer::new(48000).unwrap();
+        m.start(stereo(0.1,-0.1),Duration::ZERO,0,false,false,Normalize::Off,None).unwrap();
+        let mut all=vec![1.0;200000];
+        let n=m.render(&mut all);
+        assert!(n>0 && n<all.len() && n%2==0);
+        assert!(all[n..].iter().all(|&v|v==0.0));
+        // The preceding oversized render already encountered EOF.
+        // No additional empty render is needed to start the next source.
+        m.start(stereo(-0.2,0.3),Duration::ZERO,0,false,false,Normalize::Off,None).unwrap();
+        let mut out=vec![0.0;4096];
+        assert_eq!(m.render(&mut out),4096);
+        assert!((out[4094]+0.2).abs()<1e-5);
+        assert!((out[4095]-0.3).abs()<1e-5);
     }
 }

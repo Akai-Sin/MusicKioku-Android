@@ -1,18 +1,28 @@
 package io.github.akaisin.musickioku
 
-/** Android-only service policy. Prefer a paused switch; allow a bounded startup
- * handoff after an explicit Play, away from EOF and legacy crossfade windows. */
+/** Android-only backend routing. Never hand off while Media3 is playing.
+ * Before the first playback of a selection, a zero-position buffering
+ * state is also eligible. Do not confuse rebuffering with startup. */
 internal object NativePlaybackLifecycle {
-    const val STARTUP_WINDOW_MS=5000L
-    const val MIN_LIVE_DURATION_MS=30000L
-    fun canProbe(playWhenReady:Boolean,isPlaying:Boolean,position:Long,duration:Long):Boolean {
-        if(position<0)return false
-        if(!playWhenReady)return !isPlaying
-        return isPlaying&&position<=STARTUP_WINDOW_MS&&duration>=MIN_LIVE_DURATION_MS&&position<duration
+    fun canProbe(playWhenReady:Boolean,isPlaying:Boolean,position:Long,duration:Long,
+        initialBuffering:Boolean=false,suppressed:Boolean=false,hasPlayed:Boolean=false):Boolean {
+        if(position<0||isPlaying)return false
+        if(!playWhenReady)return true
+        return initialBuffering&&!suppressed&&!hasPlayed&&position==0L&&
+            (duration<0L||duration>0L)
     }
-    // Playing position advances during an asynchronous probe; identity and
-    // discontinuity revision are checked separately by the service.
-    fun positionKey(playing:Boolean,position:Long):Long=if(playing)0L else position
     fun keepCpu(native:Boolean,playWhenReady:Boolean,readyOrBuffering:Boolean,frozen:Boolean,destroying:Boolean):Boolean =
         native&&playWhenReady&&readyOrBuffering&&!frozen&&!destroying
+}
+
+/** Main-looper, conservative latch. A brief isPlaying=true followed by
+ * buffering must not reopen the startup handoff window for this selection. */
+internal class NativeStartupWindow<K:Any>{
+    private var selection:K?=null
+    private var played=false
+    fun observe(key:K,isPlaying:Boolean):Boolean{
+        if(selection!=key){selection=key;played=false}
+        if(isPlaying)played=true
+        return played
+    }
 }

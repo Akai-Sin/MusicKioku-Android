@@ -50,6 +50,10 @@ class PlaybackService : MediaSessionService() {
     private var destroying=false
     private var probeJob:Job?=null
     private var routeRevision=0L
+    private data class StartupSelection(val player:ExoPlayer,val index:Int,val item:MediaItem?)
+    private val startupWindow=NativeStartupWindow<StartupSelection>()
+    private fun observeStartup(player:ExoPlayer)=startupWindow.observe(
+        StartupSelection(player,player.currentMediaItemIndex,player.currentMediaItem),player.isPlaying)
     private data class RouteKey(val items:List<MediaItem>,val index:Int,val positionKey:Long,val playing:Boolean,val revision:Long)
     private var nativeWakeLock:PowerManager.WakeLock?=null
     private val probeGate=BackendProbeGate<RouteKey>()
@@ -80,6 +84,7 @@ class PlaybackService : MediaSessionService() {
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             if(switching || session?.player!==player)return
+            (player as? ExoPlayer)?.let{observeStartup(it)}
             if(activeMode==OutputMode.HI_RES && player.playbackParameters!=PlaybackParameters.DEFAULT){
                 player.playbackParameters=PlaybackParameters.DEFAULT
             }
@@ -213,12 +218,16 @@ class PlaybackService : MediaSessionService() {
     private fun eligibleMode():Boolean=activeMode==OutputMode.DSP&&activeBuffer==BufferProfile.BALANCED&&
         modeSettings.load()==activeMode&&modeSettings.buffer()==activeBuffer&&!PreloadSettings(this).enabled()
     private fun routeKey(old:ExoPlayer):RouteKey?{
-        if(!NativePlaybackLifecycle.canProbe(old.playWhenReady,old.isPlaying,old.currentPosition,old.duration)||
+        val hasPlayed=observeStartup(old)
+        if(!NativePlaybackLifecycle.canProbe(old.playWhenReady,old.isPlaying,old.currentPosition,old.duration,
+                initialBuffering=old.playbackState==Player.STATE_BUFFERING,
+                suppressed=old.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE,
+                hasPlayed=hasPlayed)||
             old.shuffleModeEnabled||old.playerError!=null||
             !NativeCore.available||!eligibleMode()||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
         val items=playlist(old)
         if(!localQueue(items)||items==blockedQueue||old.currentMediaItemIndex !in items.indices)return null
-        return RouteKey(items,old.currentMediaItemIndex,NativePlaybackLifecycle.positionKey(old.playWhenReady,old.currentPosition.coerceAtLeast(0)),old.playWhenReady,routeRevision)
+        return RouteKey(items,old.currentMediaItemIndex,old.currentPosition.coerceAtLeast(0),old.playWhenReady,routeRevision)
     }
     private fun syncNativeWakeLock(renew:Boolean=false){
         val player=session?.player
@@ -297,10 +306,13 @@ class PlaybackService : MediaSessionService() {
             next.repeatMode=old.repeatMode
             next.playbackParameters=old.playbackParameters
             next.volume=old.volume
-            // During a live startup handoff the user already requested Play.
-            // Silence the old player before changing the session; the new one
-            // may start only after the old sink and shadow player are released.
-            // A paused switch must never turn into an automatic Play.
+            // Recheck after allocating the replacement: the old player may
+            // now have become ready. Never cut over an already-playing source.
+            if(current.player!==old||routeKey(old)!=key){
+                next.release();replacement=null;return
+            }
+            // During startup buffering, honor an existing Play intent only
+            // after the old sink and shadow player are released.
             if(key.playing)old.pause()
             crossfade?.close();crossfade=null
             preloader?.close();preloader=null

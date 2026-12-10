@@ -20,3 +20,6 @@ java -jar "$work/eq.jar"
 
 kotlinc "$src/StereoDsp.kt" scripts/DspTest.kt -include-runtime -d "$work/dsp.jar"
 java -jar "$work/dsp.jar"
+
+kotlinc "$src/StereoDsp.kt" "$src/LookaheadDsp.kt" scripts/LookaheadTest.kt -include-runtime -d "$work/lookahead.jar"
+java -jar "$work/lookahead.jar"

@@ -1,6 +1,16 @@
 //! Portable AutoMix analysis from desktop mix.rs (GPL-3.0-only).
 //! JNI pitch ratio is wired into the Android player; AutoMix helpers are not yet wired.
 
+pub mod limiter;
+
+/// Equal-power fade envelope, for future dual-stream mixer integration.
+pub fn equal_power_gains(progress: f32) -> (f32, f32) {
+    let t = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
+    let angle = t * std::f32::consts::FRAC_PI_2;
+    (angle.cos().max(0.0), angle.sin())
+}
+
+
 /// Estimates tempo in `[65.0..=180.0]` BPM from per-window energy onset flux values
 /// (e.g. `window_ms = 50` ms = 20 Hz frame rate) via normalized autocorrelation.
 pub fn estimate_bpm_from_flux(flux: &[f32], window_ms: u32) -> Option<f32> {
@@ -88,6 +98,14 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeCore_nativePitchR
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn equal_power_envelope() {
+        assert_eq!(equal_power_gains(0.0), (1.0, 0.0));
+        assert_eq!(equal_power_gains(1.0), (0.0, 1.0));
+        let (a,b) = equal_power_gains(0.5);
+        assert!((a*a+b*b-1.0).abs()<1e-6);
+        assert_eq!(equal_power_gains(f32::NAN), (1.0, 0.0));
+        assert_eq!(equal_power_gains(-1.0), (1.0, 0.0));
+    }
     #[test] fn octave() { assert_eq!(pitch_ratio(12), 2.0); assert_eq!(pitch_ratio(-12), 0.5); }
     #[test] fn bpm_and_transition() {
         let mut flux = vec![0.02; 80];

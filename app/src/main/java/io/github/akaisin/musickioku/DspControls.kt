@@ -21,7 +21,7 @@ fun DspControls() {
         Text("Audio DSP",fontWeight=FontWeight.Bold)
         Text(status,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text("Peak limiter (-1 dBFS)",modifier=Modifier.weight(1f))
+            Text("Lookahead limiter (-1 dBFS)",modifier=Modifier.weight(1f))
             Switch(checked=value.limiter,onCheckedChange={save(value.copy(limiter=it,preampDb=if(it)value.preampDb else value.preampDb.coerceAtMost(0f)))})
         }
         Text("Preamp: ${value.preampDb} dB")
@@ -32,7 +32,7 @@ fun DspControls() {
         Slider(value=value.balance,onValueChange={value=value.copy(balance=(it*100).roundToInt()/100f)},
             onValueChangeFinished={store.save(value)},valueRange=-1f..1f)
         TextButton(onClick={save(DspConfig())}){Text("Reset DSP")}
-        Text("Experimental PCM16 processing before Android output effects. This sample-peak limiter has no lookahead; it is not a true-peak limiter or bit-perfect mode.",
+        Text("Experimental PCM16 processing before Android output effects. The 2 ms lookahead limiter reduces sample peaks; it is not a true-peak limiter or bit-perfect mode.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -6,7 +6,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 data class DspConfig(val limiter: Boolean = false, val preampDb: Float = 0f, val balance: Float = 0f) {
-    fun safe() = DspConfig(limiter, preampDb.takeIf { it.isFinite() }?.coerceIn(-12f,6f) ?: 0f,
+    fun safe() = DspConfig(limiter, preampDb.takeIf { it.isFinite() }?.coerceIn(-12f,if(limiter) 6f else 0f) ?: 0f,
         balance.takeIf { it.isFinite() }?.coerceIn(-1f,1f) ?: 0f)
     val bypass: Boolean get() = !limiter && preampDb == 0f && balance == 0f
 }

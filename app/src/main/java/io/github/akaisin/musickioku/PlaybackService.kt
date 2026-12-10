@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
@@ -38,8 +39,10 @@ class PlaybackService : MediaSessionService() {
     private var crossfade: LocalCrossfade? = null
     private lateinit var modeSettings: OutputModeSettings
     private var activeMode=OutputMode.DSP
+    private var activeBuffer=BufferProfile.BALANCED
+    private var trackTelemetry:AudioTrackTelemetry?=null
     private var switching=false
-    private var failedRequest:OutputMode?=null
+    private var failedRequest:PlaybackOutputConfig?=null
     private val modeListener=SharedPreferences.OnSharedPreferenceChangeListener { _,_ ->
         failedRequest=null
         handler.post { applyRequestedMode() }
@@ -77,7 +80,7 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private fun createPlayer(mode:OutputMode):ExoPlayer {
+    private fun createPlayer(mode:OutputMode,buffer:BufferProfile):ExoPlayer {
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean): AudioSink {
@@ -88,7 +91,11 @@ class PlaybackService : MediaSessionService() {
                 return ReportingAudioSink(builder.build(),if(mode==OutputMode.HI_RES)usbMixer else null)
             }
         }
-        return ExoPlayer.Builder(this, renderers).build().apply {
+        val loadControl=DefaultLoadControl.Builder()
+            .setBufferDurationsMs(buffer.minMs,buffer.maxMs,buffer.startMs,buffer.rebufferMs)
+            .setTargetBufferBytes(buffer.targetBytes)
+            .setPrioritizeTimeOverSizeThresholds(false).build()
+        return ExoPlayer.Builder(this, renderers).setLoadControl(loadControl).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
@@ -98,7 +105,12 @@ class PlaybackService : MediaSessionService() {
     private val audioSessionListener=object:Player.Listener{
         override fun onAudioSessionIdChanged(audioSessionId:Int){equalizer.refresh(audioSessionId)}
     }
+    private fun detachTelemetry(player:ExoPlayer){
+        trackTelemetry?.let{player.removeAnalyticsListener(it);it.close()}
+        trackTelemetry=null
+    }
     private fun attach(player:ExoPlayer){
+        trackTelemetry=AudioTrackTelemetry().also{player.addAnalyticsListener(it)}
         equalizer.setBypass(!activeMode.usesEffects)
         player.addListener(listener)
         player.addListener(audioSessionListener)
@@ -118,12 +130,14 @@ class PlaybackService : MediaSessionService() {
         if(switching)return
         val old=current.player as? ExoPlayer ?: return
         val requested=modeSettings.load()
-        if(requested==activeMode){
-            OutputModeStatus.publish(OutputModeState(requested,activeMode,modeMessage()));return
+        val requestedBuffer=modeSettings.buffer()
+        val config=PlaybackOutputConfig(requested,requestedBuffer)
+        if(requested==activeMode && requestedBuffer==activeBuffer){
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,modeMessage(),requestedBuffer,activeBuffer));return
         }
-        if(failedRequest==requested)return
-        if(!OutputModePolicy.canSwitch(activeMode,requested,old.playWhenReady)){
-            OutputModeStatus.publish(OutputModeState(requested,activeMode,"Pause playback to apply the requested mode."));return
+        if(failedRequest==config)return
+        if(old.playWhenReady){
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,"Pause playback to apply output or buffer changes.",requestedBuffer,activeBuffer));return
         }
         switching=true
         var replacement:ExoPlayer?=null
@@ -132,7 +146,7 @@ class PlaybackService : MediaSessionService() {
             val index=old.currentMediaItemIndex
             val position=old.currentPosition.coerceAtLeast(0L)
             val parameters=requested.playback(old.playbackParameters.speed,old.playbackParameters.pitch)
-            val next=createPlayer(requested)
+            val next=createPlayer(requested,requestedBuffer)
             replacement=next
             if(index in items.indices)next.setMediaItems(items,index,position)
             next.repeatMode=old.repeatMode
@@ -143,22 +157,24 @@ class PlaybackService : MediaSessionService() {
             next.volume=old.volume
             next.playWhenReady=false
             old.removeListener(listener);old.removeListener(audioSessionListener)
+            detachTelemetry(old)
             equalizer.setBypass(true)
             try{current.setPlayer(next)}catch(e:Exception){
                 attach(old);throw e
             }
             replacement=null
             activeMode=requested
+            activeBuffer=requestedBuffer
             runCatching{old.release()}
             if(activeMode!=OutputMode.HI_RES){UsbMixerStatus.select(null);usbMixer.clear()}
             AudioOutputStatus.sinkInput(null)
             attach(next)
             save(next)
-            OutputModeStatus.publish(OutputModeState(requested,activeMode,modeMessage()+" Press Play to resume."))
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,modeMessage()+" Press Play to resume.",requestedBuffer,activeBuffer))
         }catch(_:Exception){
             replacement?.let{runCatching{it.release()}}
-            failedRequest=requested
-            OutputModeStatus.publish(OutputModeState(requested,activeMode,"Mode change failed; current mode retained where possible. Select current mode to retry."))
+            failedRequest=config
+            OutputModeStatus.publish(OutputModeState(requested,activeMode,"Output change failed; current configuration retained where possible. Change selection to retry.",requestedBuffer,activeBuffer))
         }finally{switching=false}
     }
 
@@ -171,10 +187,11 @@ class PlaybackService : MediaSessionService() {
         outputScope.launch{UsbMixerStatus.request.collect{usbMixer.reconcile()}}
         modeSettings = OutputModeSettings(this)
         activeMode=modeSettings.load()
+        activeBuffer=modeSettings.buffer()
         equalizer = SessionEqualizer(this)
         analysisTap = MixAnalysisTap(this)
         dsp = MusicDspProcessor(this,analysisTap)
-        val player = createPlayer(activeMode)
+        val player = createPlayer(activeMode,activeBuffer)
         // Restore only items still present in the user-owned library. Do not auto-play
         // or open a network stream just because the service was recreated.
         val library = Library(this).load().associateBy { it.uri }
@@ -196,7 +213,7 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player).setSessionActivity(intent).build()
         attach(player)
         modeSettings.prefs.registerOnSharedPreferenceChangeListener(modeListener)
-        OutputModeStatus.publish(OutputModeState(activeMode,activeMode,modeMessage()))
+        OutputModeStatus.publish(OutputModeState(activeMode,activeMode,modeMessage(),activeBuffer,activeBuffer))
         handler.postDelayed(checkpoint, 5000L)
     }
 
@@ -230,6 +247,7 @@ class PlaybackService : MediaSessionService() {
             val player=it.player
             player.removeListener(listener)
             player.removeListener(audioSessionListener)
+            (player as? ExoPlayer)?.let{detachTelemetry(it)}
             save(player)
             it.release()
             player.release()
@@ -239,7 +257,7 @@ class PlaybackService : MediaSessionService() {
         outputScope.cancel()
         usbMixer.close()
         outputMonitor.close()
-        OutputModeStatus.publish(OutputModeState(requested=modeSettings.load()))
+        OutputModeStatus.publish(OutputModeState(requested=modeSettings.load(),requestedBuffer=modeSettings.buffer()))
         session = null
         super.onDestroy()
     }

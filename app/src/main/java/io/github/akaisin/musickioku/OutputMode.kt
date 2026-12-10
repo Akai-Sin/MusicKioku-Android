@@ -12,7 +12,8 @@ enum class OutputMode { DSP, HI_RES;
             (pitch.takeIf{it.isFinite()}?.coerceIn(.5f,2f)?:1f)
 }
 data class OutputModeState(val requested:OutputMode=OutputMode.DSP,
-    val active:OutputMode?=null,val message:String="Waiting for playback service.")
+    val active:OutputMode?=null,val message:String="Waiting for playback service.",
+    val requestedBuffer:BufferProfile=BufferProfile.BALANCED,val activeBuffer:BufferProfile?=null)
 object OutputModePolicy {
     fun canSwitch(active:OutputMode,requested:OutputMode,playWhenReady:Boolean):Boolean =
         active!=requested && !playWhenReady

@@ -16,13 +16,22 @@ fun AudioOutputSummary(){
     val snapshot by AudioOutputStatus.output.collectAsState()
     val input by AudioOutputStatus.input.collectAsState()
     val usb by UsbMixerStatus.state.collectAsState()
+    val track by AudioTrackStatus.state.collectAsState()
     Column(verticalArrangement=Arrangement.spacedBy(3.dp)){
         Text("Audio output",fontWeight=FontWeight.Bold)
         Text("Anticipated media route: ${AudioOutputMath.routeLabel(snapshot)}")
         Text("Last sink input: ${input?.label()?:"Unknown"}")
+        Text("AudioTrack configuration: ${track.track?.format?.label()?:"Not initialized"}")
+        track.track?.let{t->
+            Text("AudioTrack buffer: ${t.bufferBytes} bytes · ${AudioTrackMath.bufferMs(t)?.let{"$it ms capacity"}?:"duration unknown"}",style=MaterialTheme.typography.bodySmall)
+            Text("Offload: ${t.offload} · Tunneling: ${t.tunneling}",style=MaterialTheme.typography.bodySmall)
+        }
+        Text("Primary player underruns: ${track.underruns}",style=MaterialTheme.typography.bodySmall)
+        track.lastFeedGapMs?.let{Text("Last underrun feed gap: $it ms",style=MaterialTheme.typography.bodySmall)}
         Text("System default: ${snapshot.systemRate.takeIf{it>0}?.let{"$it Hz"}?:"Unknown"}",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("USB mixer preference: ${usb.accepted?:usb.message}",style=MaterialTheme.typography.bodySmall)
+        Text("USB mixer preference: ${usb.message}",style=MaterialTheme.typography.bodySmall)
+        usb.accepted?.let{Text("Requested format: $it",style=MaterialTheme.typography.bodySmall)}
         Text("Android mixer; actual DAC format and bit-perfect playback are not verified.",
             style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -37,6 +46,7 @@ fun AudioOutputControls(){
     val settings=remember(context){OutputModeSettings(context)}
     val mode by OutputModeStatus.state.collectAsState()
     val selected by UsbMixerStatus.request.collectAsState()
+    val track by AudioTrackStatus.state.collectAsState()
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         AudioOutputSummary()
         Text("Playback mode",fontWeight=FontWeight.Bold)
@@ -50,6 +60,20 @@ fun AudioOutputControls(){
         }
         Text("Active: ${mode.active?.name?:"Unavailable"} · ${mode.message}",style=MaterialTheme.typography.bodySmall)
         Text("Pause to apply; queue and position retained, playback stays paused. Hi-Res does not mean verified bit-perfect.",style=MaterialTheme.typography.bodySmall)
+        Text("Media buffer",fontWeight=FontWeight.Bold)
+        BufferProfile.entries.forEach{profile->
+            Row(verticalAlignment=Alignment.CenterVertically){
+                RadioButton(selected=mode.requestedBuffer==profile,enabled=mode.active!=null,onClick={settings.saveBuffer(profile)})
+                Column(Modifier.weight(1f)){
+                    Text(profile.label)
+                    Text("${profile.minMs/1000}–${profile.maxMs/1000} s · ${profile.targetMiB} MiB target",style=MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        Text("Active buffer: ${mode.activeBuffer?.label?:"Unavailable"} · Pause to apply. Targets are not a hard RAM cap.",style=MaterialTheme.typography.bodySmall)
+        mode.activeBuffer?.let{active->
+            if(AudioTrackMath.recommended(active,track.underruns)!=null)Text("Repeated AudioTrack underruns. Try Deep buffer; underruns can also be caused by device or CPU issues.",style=MaterialTheme.typography.bodySmall)
+        }
         OutlinedButton(onClick={show=true}){Text("Output devices & USB DAC")}
     }
     if(show)AlertDialog(onDismissRequest={show=false},title={Text("Audio output capabilities")},text={

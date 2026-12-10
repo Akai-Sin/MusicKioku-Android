@@ -42,8 +42,11 @@ java -jar "$work/beat.jar"
 kotlinc "$src/AudioOutputMath.kt" scripts/AudioOutputTest.kt -include-runtime -d "$work/output.jar"
 java -jar "$work/output.jar"
 
-kotlinc "$src/OutputMode.kt" scripts/OutputModeTest.kt -include-runtime -d "$work/mode.jar"
+kotlinc "$src/OutputMode.kt" "$src/AudioOutputMath.kt" "$src/BufferProfile.kt" scripts/OutputModeTest.kt -include-runtime -d "$work/mode.jar"
 java -jar "$work/mode.jar"
 
 kotlinc "$src/AudioOutputMath.kt" "$src/UsbMixerPolicy.kt" scripts/UsbMixerTest.kt -include-runtime -d "$work/usb.jar"
 java -jar "$work/usb.jar"
+
+kotlinc "$src/AudioOutputMath.kt" "$src/OutputMode.kt" "$src/BufferProfile.kt" scripts/BufferProfileTest.kt -include-runtime -d "$work/buffer.jar"
+java -jar "$work/buffer.jar"

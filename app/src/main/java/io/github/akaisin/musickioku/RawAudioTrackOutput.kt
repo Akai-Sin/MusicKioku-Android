@@ -13,11 +13,13 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.annotation.RequiresApi
 
-/** Strict, internal raw local output. Not selected by PlaybackService yet.
+/** Strict raw local output, selected by PlaybackService only after preflight.
  * No volume processing, tempo, fade, mixing or resampling in the app.
  * Caller must hold media focus, stop Media3 and serialize worker commands.
  * A confirmed Android mixer preference is NOT a measured DAC bitstream. */
 internal object RawAudioTrackOutput {
+    fun hasExactProfile(context:Context,selectedId:Int,rate:Int):Boolean =
+        Build.VERSION.SDK_INT>=34&&runCatching{Api34.hasExactProfile(context,selectedId,rate)}.getOrDefault(false)
     fun playLocal(context:Context,uri:Uri,atMs:Long,selectedId:Int,
         cancelled:()->Boolean,paused:()->Boolean={false},
         onState:(Boolean,Long,Long)->Unit={_,_,_->}):PcmOutputPump.Result {
@@ -34,6 +36,20 @@ internal object RawAudioTrackOutput {
         private fun usbDevices(manager:AudioManager)=manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter{
             it.type==AudioDeviceInfo.TYPE_USB_DEVICE||it.type==AudioDeviceInfo.TYPE_USB_HEADSET||
                 it.type==AudioDeviceInfo.TYPE_USB_ACCESSORY
+        }
+        fun hasExactProfile(context:Context,selectedId:Int,rate:Int):Boolean{
+            if(RawPcmPolicy.descriptor(rate,2)==null)return false
+            val manager=context.getSystemService(AudioManager::class.java)?:return false
+            val attrs=AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()
+            val devices=usbDevices(manager)
+            if(!RawOutputGuard.eligible(selectedId,devices.map{it.id},manager.getAudioDevicesForAttributes(attrs).map{it.id}))return false
+            val device=devices.firstOrNull{it.id==selectedId}?:return false
+            return manager.getSupportedMixerAttributes(device).any{
+                it.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT&&
+                    it.format.encoding==AudioFormat.ENCODING_PCM_FLOAT&&it.format.sampleRate==rate&&
+                    it.format.channelCount==2&&it.format.channelMask==AudioFormat.CHANNEL_OUT_STEREO
+            }
         }
         fun play(context:Context,uri:Uri,atMs:Long,selectedId:Int,
             cancelled:()->Boolean,paused:()->Boolean,
@@ -112,7 +128,7 @@ internal object RawAudioTrackOutput {
                         position=RawOutputGuard.playedPosition(atMs,frames,rate,duration)
                         onState(isPaused,position,duration)
                     },control={
-                        if(!profileValid()){
+                        if(!profileValid()||(confirmed&&!paused()&&track.routedDevice?.id!=selectedId)){
                             routeLost=true;PcmOutputPump.Control.ERROR
                         }else PcmOutputPump.Control.NONE
                     },deviceLost={it==AudioTrack.ERROR_DEAD_OBJECT})

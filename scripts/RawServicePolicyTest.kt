@@ -1,0 +1,25 @@
+package io.github.akaisin.musickioku
+
+fun main(){
+    check(RawServicePolicy.candidate(34,true,true,false,1f,3))
+    check(!RawServicePolicy.candidate(33,true,true,false,1f,3))
+    check(!RawServicePolicy.candidate(35,false,true,false,1f,3))
+    check(!RawServicePolicy.candidate(35,true,false,false,1f,3))
+    check(!RawServicePolicy.candidate(35,true,true,true,1f,3))
+    check(!RawServicePolicy.candidate(35,true,true,false,0f,3))
+    check(!RawServicePolicy.candidate(35,true,true,false,Float.NaN,3))
+    check(!RawServicePolicy.candidate(35,true,true,false,1f,null))
+    check(!RawServicePolicy.candidate(35,true,true,false,1f,0))
+    check(RawServicePolicy.source(44100,2,60000,0,true))
+    check(RawServicePolicy.source(192000,2,60000,59999,true))
+    check(!RawServicePolicy.source(48000,1,60000,0,true))
+    check(!RawServicePolicy.source(384000,2,60000,0,true))
+    check(!RawServicePolicy.source(48000,2,60000,60000,true))
+    check(!RawServicePolicy.source(48000,2,60000,0,false))
+    check(!RawServicePolicy.source(48000,2,0,0,true))
+    check(RawServicePolicy.sameSelection(3,3))
+    check(!RawServicePolicy.sameSelection(3,4))
+    check(!RawServicePolicy.sameSelection(3,null))
+    check(!RawServicePolicy.sameSelection(null,null))
+    println("Raw service: 20 guarded routing and source checks passed")
+}

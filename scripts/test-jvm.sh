@@ -77,3 +77,6 @@ java -jar "$work/raw-pcm-policy.jar"
 
 kotlinc "$src/RawOutputGuard.kt" scripts/RawOutputGuardTest.kt -include-runtime -d "$work/raw-output-guard.jar"
 java -jar "$work/raw-output-guard.jar"
+
+kotlinc "$src/RawServicePolicy.kt" scripts/RawServicePolicyTest.kt -include-runtime -d "$work/raw-service-policy.jar"
+java -jar "$work/raw-service-policy.jar"

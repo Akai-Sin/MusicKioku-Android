@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Build
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackParameters
@@ -54,7 +55,7 @@ class PlaybackService : MediaSessionService() {
     private val startupWindow=NativeStartupWindow<StartupSelection>()
     private fun observeStartup(player:ExoPlayer)=startupWindow.observe(
         StartupSelection(player,player.currentMediaItemIndex,player.currentMediaItem),player.isPlaying)
-    private data class RouteKey(val queue:QueueTransfer<MediaItem>,val positionKey:Long,val playing:Boolean,val revision:Long){
+    private data class RouteKey(val queue:QueueTransfer<MediaItem>,val positionKey:Long,val playing:Boolean,val revision:Long,val rawDeviceId:Int?){
         val items get()=queue.items
         val index get()=queue.index
     }
@@ -76,7 +77,7 @@ class PlaybackService : MediaSessionService() {
             session?.player?.let { player ->
                 save(player)
                 outputMonitor.refresh()
-                usbMixer.reconcile()
+                if((player as? DesktopSessionPlayer)?.rawDeviceId==null)usbMixer.reconcile()
                 applyRequestedMode();reconcileBackend()
                 syncNativeWakeLock(renew=true)
             }
@@ -95,7 +96,7 @@ class PlaybackService : MediaSessionService() {
             // even when the same media item becomes selected again.
             if(events.contains(Player.EVENT_POSITION_DISCONTINUITY)||events.contains(Player.EVENT_TIMELINE_CHANGED)||
                 events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)||
-                events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED))routeRevision++
+                events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||events.contains(Player.EVENT_VOLUME_CHANGED))routeRevision++
             syncNativeWakeLock()
             if(events.contains(Player.EVENT_IS_PLAYING_CHANGED)||events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)||
                 events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED)||
@@ -103,7 +104,7 @@ class PlaybackService : MediaSessionService() {
                 events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||
                 events.contains(Player.EVENT_PLAYER_ERROR)||
                 events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||
-                events.contains(Player.EVENT_POSITION_DISCONTINUITY)){
+                events.contains(Player.EVENT_POSITION_DISCONTINUITY)||events.contains(Player.EVENT_VOLUME_CHANGED)){
                 handler.post { applyRequestedMode();reconcileBackend() }
             }
             if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
@@ -154,7 +155,9 @@ class PlaybackService : MediaSessionService() {
             CrossfadeStatus.publish("Bypassed in Hi-Res mode.")
         }
     }
-    private fun modeMessage()=if(session?.player is DesktopSessionPlayer)
+    private fun modeMessage()=if((session?.player as? DesktopSessionPlayer)?.rawDeviceId!=null)
+        "Rust raw USB: exact float mixer required; DAC bits unverified."
+        else if(session?.player is DesktopSessionPlayer)
         "Desktop Rust DSP: local float PCM, Android mixer."
         else if(activeMode==OutputMode.HI_RES)
         "Hi-Res preferred: float PCM where supported; app DSP, EQ and crossfade bypassed."
@@ -246,20 +249,28 @@ class PlaybackService : MediaSessionService() {
         local!=null&&SourceCompatibility.localCandidate(local.uri.scheme,local.uri.authority)&&
             local.drmConfiguration==null&&local.adsConfiguration==null&&local.subtitleConfigurations.isEmpty()
     }
-    private fun eligibleMode():Boolean=activeMode==OutputMode.DSP&&activeBuffer==BufferProfile.BALANCED&&
+    private fun commonNativeConfig():Boolean=activeBuffer==BufferProfile.BALANCED&&
         modeSettings.load()==activeMode&&modeSettings.buffer()==activeBuffer&&!PreloadSettings(this).enabled()
+    private fun eligibleMode():Boolean=activeMode==OutputMode.DSP&&commonNativeConfig()
+    private fun eligibleRawId(player:Player):Int?{
+        val selected=UsbMixerStatus.request.value
+        return selected.takeIf{commonNativeConfig()&&RawServicePolicy.candidate(Build.VERSION.SDK_INT,
+            activeMode==OutputMode.HI_RES,activeBuffer==BufferProfile.BALANCED,
+            PreloadSettings(this).enabled(),player.volume,selected)}
+    }
     private fun routeKey(old:ExoPlayer):RouteKey?{
         val hasPlayed=observeStartup(old)
+        val rawId=eligibleRawId(old)
         if(!NativePlaybackLifecycle.canProbe(old.playWhenReady,old.isPlaying,old.currentPosition,old.duration,
                 initialBuffering=old.playbackState==Player.STATE_BUFFERING,
                 suppressed=old.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE,
                 hasPlayed=hasPlayed)||
             old.playerError!=null||
-            !NativeCore.available||!eligibleMode()||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
+            !NativeCore.available||(!eligibleMode()&&rawId==null)||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
         val transfer=queueTransfer(old)?:return null
         val items=transfer.items
         if(!localQueue(items)||items==blockedQueue||transfer.index !in items.indices)return null
-        return RouteKey(transfer,old.currentPosition.coerceAtLeast(0),old.playWhenReady,routeRevision)
+        return RouteKey(transfer,old.currentPosition.coerceAtLeast(0),old.playWhenReady,routeRevision,rawId)
     }
     private fun syncNativeWakeLock(renew:Boolean=false){
         val player=session?.player
@@ -292,7 +303,10 @@ class PlaybackService : MediaSessionService() {
                 old===frozen->fallbackReason
                 old.playerError!=null->"Rust source or output failed; Media3 fallback."
                 !localQueue(items)->"Queue includes an unsupported source; Media3 fallback."
-                !eligibleMode()&&!old.playWhenReady->"Output configuration changed."
+                old.rawDeviceId!=null&&!RawServicePolicy.sameSelection(old.rawDeviceId,UsbMixerStatus.request.value)->
+                    "Raw USB selection changed; playback paused."
+                old.rawDeviceId!=null&&eligibleRawId(old)!=old.rawDeviceId&&!old.playWhenReady->"Output configuration changed."
+                old.rawDeviceId==null&&!eligibleMode()&&!old.playWhenReady->"Output configuration changed."
                 else->null
             }
             if(problem!=null){
@@ -320,7 +334,12 @@ class PlaybackService : MediaSessionService() {
             val format=DesktopSourceProbe.inspect(this@PlaybackService,uri,probePosition)
             if(destroying||session?.player!==old||!probeGate.accept(ticket,routeKey(old)))return@launch
             probeJob=null
-            if(SourceCompatibility.choose(NativeCore.available,true,true,format,old.currentPosition.coerceAtLeast(0),false)==
+            val rawId=key.rawDeviceId
+            if(rawId!=null){
+                if(format!=null&&RawServicePolicy.source(format.sampleRate,format.channels,format.durationMs,
+                    old.currentPosition.coerceAtLeast(0),RawAudioTrackOutput.hasExactProfile(this@PlaybackService,rawId,format.sampleRate)))
+                    activateRust(old,key,format)
+            }else if(SourceCompatibility.choose(NativeCore.available,true,true,format,old.currentPosition.coerceAtLeast(0),false)==
                 SourceCompatibility.Backend.RUST_LOCAL)activateRust(old,key,format!!)
         }
     }
@@ -332,7 +351,7 @@ class PlaybackService : MediaSessionService() {
         switching=true
         var replacement:DesktopSessionPlayer?=null
         try{
-            val next=DesktopSessionPlayer(this)
+            val next=DesktopSessionPlayer(this,key.rawDeviceId)
             replacement=next
             if(!next.adoptQueue(key.queue,position))throw IllegalStateException("Invalid native queue transfer")
             next.repeatMode=old.repeatMode
@@ -354,10 +373,20 @@ class PlaybackService : MediaSessionService() {
             val released=runCatching{old.release()}.isSuccess
             next.addListener(listener)
             AudioOutputStatus.sinkInput(null)
-            DspStatus.publish("Desktop Rust DSP: waiting for local PCM.")
-            EqualizerStatus.publish(EqStatus("Waiting for native PCM."))
-            CrossfadeStatus.publish("Desktop Rust mixer.")
-            PreloadStatus.publish(PreloadReport("Native next-source preparation."))
+            if(key.rawDeviceId!=null){
+                // Release only Media3's owned mixer preference. The raw worker
+                // will independently acquire and verify its exact profile.
+                usbMixer.clear()
+                DspStatus.publish("Bypassed in Rust raw USB mode.")
+                EqualizerStatus.publish(EqStatus("Bypassed in Rust raw USB mode."))
+                CrossfadeStatus.publish("Bypassed in Rust raw USB mode.")
+                PreloadStatus.publish(PreloadReport("Raw output opens each track separately."))
+            }else{
+                DspStatus.publish("Desktop Rust DSP: waiting for local PCM.")
+                EqualizerStatus.publish(EqStatus("Waiting for native PCM."))
+                CrossfadeStatus.publish("Desktop Rust mixer.")
+                PreloadStatus.publish(PreloadReport("Native next-source preparation."))
+            }
             if(released&&key.playing)next.play()
             if(!released){
                 // Do not start a second sink if release threw. Fall back only
@@ -416,7 +445,10 @@ class PlaybackService : MediaSessionService() {
         outputMonitor = AudioOutputMonitor(this)
         UsbMixerStatus.select(null)
         usbMixer=UsbMixerPreference(this)
-        outputScope.launch{UsbMixerStatus.request.collect{usbMixer.reconcile()}}
+        outputScope.launch{UsbMixerStatus.request.collect{
+            if((session?.player as? DesktopSessionPlayer)?.rawDeviceId==null)usbMixer.reconcile()
+            handler.post{reconcileBackend()}
+        }}
         modeSettings = OutputModeSettings(this)
         activeMode=modeSettings.load()
         activeBuffer=modeSettings.buffer()

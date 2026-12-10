@@ -10,7 +10,7 @@ import android.content.SharedPreferences
  *
  * Seek replaces a local decoder on the same mixer and sink when ready. The clock follows rendered Tempo timestamps and played frames.
  */
-internal class DesktopPlaybackController(context:Context):AutoCloseable {
+internal class DesktopPlaybackController(context:Context,private val rawDeviceId:Int?=null):AutoCloseable {
     private val app=context.applicationContext
     private val commands=PlaybackCommands<Uri>()
     private val seeks=SeekMailbox<Uri>()
@@ -50,12 +50,14 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
     }
     fun resume():Boolean{val ok=commands.pause(false);immediatePause=false;return ok}
     fun manualLocal(uri:Uri,uid:Long,atMs:Long,fade:ManualFade):Boolean{
+        if(rawDeviceId!=null)return false
         val s=commands.snapshot
         if(atMs<0||s.state !in setOf(PlaybackCommands.State.PLAYING,PlaybackCommands.State.PAUSED)||
             !SourceCompatibility.localCandidate(uri.scheme,uri.authority))return false
         seeks.clear();manuals.offer(ManualMailbox.Request(s.id,uid,uri,atMs,fade));return true
     }
     fun seekLocal(uri:Uri,uid:Long,atMs:Long):Boolean{
+        if(rawDeviceId!=null)return false
         val s=commands.snapshot
         if(s.trackUid!=uid||atMs<0||s.durationMs<=0||atMs>=s.durationMs||
             s.state !in setOf(PlaybackCommands.State.PLAYING,PlaybackCommands.State.PAUSED))return false
@@ -75,7 +77,15 @@ internal class DesktopPlaybackController(context:Context):AutoCloseable {
             while(true){
                 val r=commands.awaitNext(previous)?:return
                 previous=r.id
-                val result=DesktopAudioTrackOutput.playLocal(app,r.source,r.rate,r.atMs,
+                val result=if(rawDeviceId!=null){
+                    lastRoute=r.id to rawDeviceId
+                    RawAudioTrackOutput.playLocal(app,r.source,r.atMs,rawDeviceId,
+                        cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},
+                        onState={paused,position,duration->
+                            commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,
+                                position,duration,r.trackUid,1L)
+                        })
+                }else DesktopAudioTrackOutput.playLocal(app,r.source,r.rate,r.atMs,
                     cancelled={commands.cancelled(r.id)},paused={commands.isPaused(r.id)},hardPause={immediatePause},volume={volume},
                     tempo={tempo},effects={effects},trackUid=r.trackUid,
                     nextOffer={nextOffer?.takeIf{it.requestId==r.id}},

@@ -29,10 +29,10 @@ import kotlinx.coroutines.*
  * The service owns exclusive output handoff and fallback.
  */
 @UnstableApi
-internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.getMainLooper()) {
+internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int?=null):SimpleBasePlayer(Looper.getMainLooper()) {
     private val app=context.applicationContext
     private val handler=Handler(Looper.getMainLooper())
-    private val engine=DesktopPlaybackController(app)
+    private val engine=DesktopPlaybackController(app,rawDeviceId)
     private val queue=SessionQueue<MediaItem>()
     internal fun queueTransfer()=queue.transfer()
     /** Service-only import before the new player acquires audio focus. */
@@ -126,7 +126,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
                             PcmOutputPump.Result.STALLED->OutputRecovery.Cause.STALLED
                             else->OutputRecovery.Cause.OTHER
                         }
-                        if(engine.rejectedSelection(s.id)==null&&s.state==PlaybackCommands.State.ERROR&&
+                        if(rawDeviceId==null&&engine.rejectedSelection(s.id)==null&&s.state==PlaybackCommands.State.ERROR&&
                             recovery.tryRetry(s.trackUid,pos,duration,cause)){
                             // The previous worker call already returned and released
                             // its sink. Reprepare at the last heard position, paused.
@@ -175,7 +175,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
     }
     private fun pauseFor(why:Int){
         wantPlay=false;reason=why
-        val immediate=why!=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        val immediate=rawDeviceId!=null||why!=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
         engine.offerNext(null);clearCue()
         val accepted=engine.pause(immediate)
         // Keep audio focus during the ordinary ramp, but never after focus
@@ -201,7 +201,7 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         cueKey=null;cueJob?.cancel();cueJob=null;cueAnalysis=null
     }
     private fun refreshNext(){
-        if(frozen)return
+        if(frozen||rawDeviceId!=null)return
         val id=active
         val candidate=queue.peekNext(repeat)
         val uri=candidate?.item?.localConfiguration?.uri
@@ -246,6 +246,14 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
             fail("Unsupported local Rust source");return
         }
         val uid=queue.current?.uid?:return
+        // Raw leases are opened only after explicit Play acquires focus.
+        // A paused seek or prepare merely records the requested position.
+        if(rawDeviceId!=null&&!wantPlay){
+            prepared=true;status=Player.STATE_READY;error=null;return
+        }
+        if(rawDeviceId!=null&&(level!=1f||!RawServicePolicy.sameSelection(rawDeviceId,UsbMixerStatus.request.value))){
+            fail("Raw output selection or volume changed; Hi-Res fallback required");return
+        }
         if(!engine.play(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)){
             fail("Rust controller unavailable");return
         }
@@ -378,13 +386,20 @@ internal class DesktopSessionPlayer(context:Context):SimpleBasePlayer(Looper.get
         repeat=repeatMode;refreshNext();return done()
     }
     override fun handleSetPlaybackParameters(playbackParameters:PlaybackParameters):ListenableFuture<*>{
+        if(rawDeviceId!=null){params=PlaybackParameters.DEFAULT;return done()}
         val t=RustTempoRequest.from(playbackParameters.speed,playbackParameters.pitch)
         params=PlaybackParameters(t.speed,NativeCore.pitchRatio(t.semitones))
         engine.setTempo(t);refreshNext()
         return done()
     }
     override fun handleSetVolume(volume:Float):ListenableFuture<*>{
-        if(volume.isFinite()){level=volume.coerceIn(0f,1f);engine.setVolume(level)}
+        if(volume.isFinite()){
+            level=volume.coerceIn(0f,1f)
+            if(rawDeviceId!=null&&level!=1f){
+                // Never silently ignore an application mute or attenuation.
+                fail("Raw output requires unity app volume; paused Hi-Res fallback")
+            }else engine.setVolume(level)
+        }
         return done()
     }
     override fun handleRelease():ListenableFuture<*>{

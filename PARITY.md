@@ -64,4 +64,8 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Direct FLAC range decoder | Checked RangeReader, original desktop lossless builder configuration, metadata guard, error latch and internal DSP mixer JNI start (CI pending) | Real progressive network decode, online seek/cancel lifecycle, Raw PCM, DASH/HLS/Opus, PlaybackService selection |
 
-| Online FLAC preload ceiling | Desktop 256 MiB per-stream full preload and 40 MiB ordinary streaming window; one next track, optional full preload suppressed on Android low-RAM devices (CI pending) | Real network/device RAM pressure and gapless playback validation; segmented formats and broader provider integration |
+| Online FLAC preload ceiling | Desktop 256 MiB per-stream full preload and 40 MiB ordinary streaming window; one next track, optional full preload suppressed on Android low-RAM devices ([CI #73 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48816076000), `32f104e`) | Real network/device RAM pressure and gapless playback validation; segmented formats and broader provider integration |
+
+### Current Phase 3 handoff
+
+Advance to DASH/HLS/Opus streaming, following the pinned desktop reference and the existing Android playback architecture. Track automated verification per commit. Physical-device playback and RAM validation remain deferred.

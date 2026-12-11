@@ -1,6 +1,6 @@
 package io.github.akaisin.musickioku
 
-/** Internal producer only; future Rust decoder gets an Arc by handle. */
+/** Internal producer registry; native FLAC decoder obtains its Arc by handle. */
 internal object NativeRangeTransport {
     external fun create(total:Long,head:Boolean):Long
     external fun claim(handle:Long,out:LongArray):Int

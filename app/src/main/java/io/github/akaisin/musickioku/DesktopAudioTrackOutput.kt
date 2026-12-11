@@ -12,6 +12,8 @@ import android.os.SystemClock
 internal object NativeMixerTransport {
     external fun create(rate:Int):Boolean
     external fun startLocal(fd:Int,start:Long,len:Long,atMs:Long):Long
+    // Internal worker entry point. Caller retains and cancels HttpRangeSession.
+    external fun startRangeFlac(handle:Long,atMs:Long):Long
     external fun read(out:FloatArray):Int
     // Internal next-source API, invoked on the output worker.
     external fun prepareNextLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,fadeMs:Int,automix:Boolean,hold:Boolean,triggerMs:Long):Long

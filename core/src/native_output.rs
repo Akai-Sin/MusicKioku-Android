@@ -244,6 +244,27 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_st
         })
     })).unwrap_or(-1)
 }
+// Internal range source entry point. Caller owns the HTTPS session and
+// must close its handle to wake a blocked decoder on cancellation.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_startRangeFlac(
+    _env:JNIEnv,_obj:JObject,handle:jlong,at_ms:jlong)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        if handle<=0||at_ms<0{return -1;}
+        let Some(shared)=crate::range_jni::get(handle)else{return -1;};
+        // Registry lock has been released before any read that may block.
+        SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            let Some(s)=slot.as_mut()else{return -1;};
+            if s.started{return -1;}
+            let failed=Arc::new(AtomicBool::new(false));
+            let Some((decoder,at,duration))=crate::stream_decoder::open_flac(shared,at_ms as u64,failed.clone())else{return -1;};
+            if !s.start(decoder,at){return -1;}
+            s.failed=failed;
+            duration.as_millis() as i64
+        })
+    })).unwrap_or(-1)
+}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_read(
     env:JNIEnv,_obj:JObject,out:JFloatArray)->jint{

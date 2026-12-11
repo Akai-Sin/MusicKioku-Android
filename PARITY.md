@@ -60,4 +60,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 | Phase 3 range buffer | Original PC block geometry and FLAC STREAMINFO parser; bounded Android range claim/read/seek/cancel adapter (CI 48669668745 passed) | HTTP range validation and producer, segmented DASH/HLS, decoder integration, lossless playback and device verification |
 
-| HTTP range producer | Strict HTTPS 206/ETag/length validation, four Android workers, desktop backoff and bounded JNI handles (CI pending) | Native reader/decoder integration, real network/Android cancellation, broader server compatibility and segmented formats |
+| HTTP range producer | Strict HTTPS 206/ETag/length validation, four Android workers, desktop backoff and bounded JNI handles (CI 48676140917 passed) | Native reader/decoder integration, real network/Android cancellation, broader server compatibility and segmented formats |
+
+| Direct FLAC range decoder | Checked RangeReader, original desktop lossless builder configuration, metadata guard, error latch and internal DSP mixer JNI start (CI pending) | Real progressive network decode, online seek/cancel lifecycle, Raw PCM, DASH/HLS/Opus, PlaybackService selection |

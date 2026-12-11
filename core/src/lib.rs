@@ -80,3 +80,5 @@ pub mod stream_layout;
 pub mod range_buffer;
 
 mod range_jni;
+
+mod stream_decoder;

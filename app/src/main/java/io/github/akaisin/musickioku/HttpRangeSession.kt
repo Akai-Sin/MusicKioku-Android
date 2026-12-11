@@ -202,7 +202,7 @@ internal class HttpRangeSession private constructor(
         /** Open one speculative source on a preparation worker. The caller
          * retains its single-use cancellation owner from before the probe
          * until consumption or discard. A full preload is optional and
-         * still limited by the Rust 32 MiB per-stream budget; larger sources
+         * still limited by the Rust 256 MiB per-stream budget; larger sources
          * retain only the configured head until a decoder attaches.
          *
          * A returned session is NOT necessarily ready: poll headReady()

@@ -63,3 +63,5 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 | HTTP range producer | Strict HTTPS 206/ETag/length validation, four Android workers, desktop backoff and bounded JNI handles (CI 48676140917 passed) | Native reader/decoder integration, real network/Android cancellation, broader server compatibility and segmented formats |
 
 | Direct FLAC range decoder | Checked RangeReader, original desktop lossless builder configuration, metadata guard, error latch and internal DSP mixer JNI start (CI pending) | Real progressive network decode, online seek/cancel lifecycle, Raw PCM, DASH/HLS/Opus, PlaybackService selection |
+
+| Online FLAC preload ceiling | Desktop 256 MiB per-stream full preload and 40 MiB ordinary streaming window; one next track, optional full preload suppressed on Android low-RAM devices (CI pending) | Real network/device RAM pressure and gapless playback validation; segmented formats and broader provider integration |

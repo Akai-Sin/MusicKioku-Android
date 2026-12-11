@@ -4,8 +4,11 @@
 use std::{io::{self,Read,Seek,SeekFrom},sync::{Arc,Condvar,Mutex},time::{Duration,Instant}};
 use crate::stream_layout::{block_count,block_of,block_start,head_blocks,in_window,WORKERS};
 
-/// Retained bytes per stream, not a total-process memory bound.
-pub const MAX_RETAINED:u64=32*1024*1024;
+/// PC stream.rs: ordinary large-file playback uses a sliding window.
+/// Only explicit full-track preload overrides this threshold.
+const WINDOWED_FROM:u64=40*1024*1024;
+/// Desktop full-preload limit, per stream; not total-process RAM.
+pub const MAX_RETAINED:u64=256*1024*1024;
 pub const MAX_LENGTH:u64=2*1024*1024*1024;
 const MAX_READERS:usize=2;
 const READ_TIMEOUT:Duration=Duration::from_secs(20);
@@ -40,7 +43,7 @@ impl RangeBuffer {
         Some(Arc::new(Self{total,inner:Mutex::new(Inner{
             blocks:(0..n).map(|_|None).collect(),flights:vec![None;n],token:0,want:0,
             wants:Vec::new(),next_reader:0,limit:if head_only{head_blocks().min(n)}else{n},
-            windowed:total>MAX_RETAINED,retained:0,cancelled:false,error:None,
+            windowed:total>WINDOWED_FROM,retained:0,cancelled:false,error:None,
         }),changed:Condvar::new()}))
     }
     pub fn total(&self)->u64{self.total}
@@ -239,7 +242,8 @@ mod tests{
     #[test]
     fn seek_priority_window_and_bounded_readers(){
         let b=RangeBuffer::new(128*1024*1024,true).unwrap();
-        assert!(!b.enable_full_preload());
+        // Ordinary streaming remains windowed unless explicitly promoted.
+        assert!(b.inner.lock().unwrap().windowed);
         let a=claim(&b);put(&b,a,1);
         let mut r=b.reader().unwrap();let second=b.reader().unwrap();
         assert!(b.reader().is_none());
@@ -318,6 +322,52 @@ mod tests{
         assert!(!t.join().unwrap());
         let b=RangeBuffer::new(42,true).unwrap();
         assert!(!b.warm_head(Duration::from_millis(1)));
+    }
+    #[test]
+    fn desktop_full_preload_boundary_and_window_policy(){
+        assert_eq!(MAX_RETAINED,256*1024*1024);
+        assert_eq!(WINDOWED_FROM,40*1024*1024);
+        let normal=RangeBuffer::new(WINDOWED_FROM,false).unwrap();
+        assert!(!normal.inner.lock().unwrap().windowed);
+        let large=RangeBuffer::new(WINDOWED_FROM+1,true).unwrap();
+        assert!(large.inner.lock().unwrap().windowed);
+        assert_eq!(large.retained(),0);
+        let max=RangeBuffer::new(MAX_RETAINED,true).unwrap();
+        assert!(max.inner.lock().unwrap().windowed);
+        assert!(max.enable_full_preload());
+        {
+            let x=max.inner.lock().unwrap();
+            assert!(!x.windowed);
+            assert_eq!(x.limit,x.blocks.len());
+            assert_eq!(x.retained,0); // no up-front audio allocation
+        }
+        let over=RangeBuffer::new(MAX_RETAINED+1,true).unwrap();
+        assert!(!over.enable_full_preload());
+        for _ in 0..head_blocks(){let c=claim(&over);put(&over,c,1);}
+        assert!(over.head_ready());
+        assert_eq!(over.claim(),Work::Wait);
+        assert!(over.retained()<=block_start(head_blocks()));
+        let r=over.reader().unwrap();
+        assert!(!over.enable_full_preload());
+        drop(r);
+    }
+    #[test]
+    fn explicit_preload_retains_bytes_above_old_android_limit(){
+        let size=41*1024*1024;
+        let b=RangeBuffer::new(size,true).unwrap();
+        assert!(b.enable_full_preload());
+        loop{match b.claim(){
+            Work::Fetch(c)=>put(&b,c,7),
+            Work::Done=>break,
+            Work::Wait=>panic!("unexpected wait"),
+        }}
+        assert_eq!(b.retained(),size);
+        assert!(b.is_complete());
+        let mut r=b.reader().unwrap();
+        r.seek(SeekFrom::End(-1)).unwrap();
+        let mut value=[0];r.read_exact(&mut value).unwrap();
+        assert_eq!(value,[7]);
+        assert_eq!(b.retained(),size);
     }
     #[test]
     fn preload_bounds_and_limits(){

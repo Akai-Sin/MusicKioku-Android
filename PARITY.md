@@ -75,3 +75,5 @@ DASH FLAC, HLS AAC and WebM/Ogg Opus are connected to the existing HTTPS Rust DS
 This completes the confirmed Phase 3 handoff. Physical-device playback, behaviour under network stalls and RAM validation remain deferred.
 
 | Phase 4 queue mix adapter | Original desktop diversity_interleave exposed to bounded Kotlin metadata pools, CI pending | Connect existing local and authorized provider candidate pools, live queue and refresh semantics; device checks |
+
+| Local queue mix integration | Artist/Album local pools ranked through original Rust algorithm, bounded 30/35 results; guarded Up Next replacement, CI pending | Provider pools, mood/genre/AI mix, refresh and actual device validation |

@@ -98,6 +98,9 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
     var themeId by remember { mutableStateOf(store.themeId()) }
     var themeMenu by remember { mutableStateOf(false) }
     var mixMenu by remember { mutableStateOf(false) }
+    var mixRunning by remember { mutableStateOf(false) }
+    var mixRevision by remember { mutableLongStateOf(0L) }
+    val latestPlayer by rememberUpdatedState(player)
     var search by remember { mutableStateOf("") }
     var addUrl by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
@@ -220,6 +223,11 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
         val listener = object : Player.Listener {
             override fun onPlayerError(exception: PlaybackException) { error = exception.message ?: "Playback failed" }
             override fun onEvents(player: Player, events: Player.Events) {
+                if(events.contains(Player.EVENT_TIMELINE_CHANGED)||
+                    events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)||
+                    events.contains(Player.EVENT_POSITION_DISCONTINUITY)||
+                    events.contains(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)||
+                    events.contains(Player.EVENT_REPEAT_MODE_CHANGED))mixRevision++
                 if (events.contains(Player.EVENT_TIMELINE_CHANGED) ||
                     events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) syncQueue(player)
             }
@@ -387,7 +395,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                 "Up Next" -> {
                                     Heading("Up Next")
                                     Box {
-                                        OutlinedButton(onClick={mixMenu=true},enabled=workspace=="Local" && player!=null && queueIndex in queue.indices){Text("Local mix")}
+                                        OutlinedButton(onClick={mixMenu=true},enabled=workspace=="Local" && player!=null && queueIndex in queue.indices&&!mixRunning){Text(if(mixRunning)"Mixing…" else "Local mix")}
                                         DropdownMenu(expanded=mixMenu,onDismissRequest={mixMenu=false}) {
                                             listOf("Artist", "Album", "Shuffle library").forEach { mode ->
                                                 DropdownMenuItem(text={Text(mode)},onClick={
@@ -396,14 +404,50 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                                         // Read the live current item; UI polling may be behind.
                                                         val now=p.currentMediaItemIndex
                                                         val seed=library.firstOrNull{it.uri==p.currentMediaItem?.mediaId}
-                                                        if(seed!=null && now in 0 until p.mediaItemCount){
-                                                            val candidates=localMix(library.map{MixTrack(it.uri,it.artist,it.album)},MixTrack(seed.uri,seed.artist,seed.album),mode)
-                                                            val byId=library.associateBy{it.uri}
-                                                            if(candidates.isEmpty()) error="No matching tracks in your local library."
-                                                            else {
-                                                                p.shuffleModeEnabled=false
-                                                                if(now+1<p.mediaItemCount)p.removeMediaItems(now+1,p.mediaItemCount)
-                                                                p.addMediaItems(candidates.mapNotNull{byId[it]?.item()})
+                                                        if(seed!=null && now in 0 until p.mediaItemCount&&!mixRunning){
+                                                            // Native shuffle can reorder the timeline when disabled.
+                                                            // Do not mutate a stale index or silently toggle shuffle.
+                                                            if(p.shuffleModeEnabled){
+                                                                error="Turn off shuffle before replacing Up Next."
+                                                            }else if(p.mediaItemCount>20000||!p.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)){
+                                                                error="Queue mix unavailable for this queue."
+                                                            }else{
+                                                                val revision=mixRevision
+                                                                val snapshot=library.toList()
+                                                                val timeline=List(p.mediaItemCount){p.getMediaItemAt(it)}
+                                                                mixRunning=true
+                                                                scope.launch{
+                                                                    try{
+                                                                        val ids=withContext(Dispatchers.Default){
+                                                                            val tracks=snapshot.map{MixTrack(it.uri,it.artist,it.album,it.title)}
+                                                                            val from=MixTrack(seed.uri,seed.artist,seed.album,seed.title)
+                                                                            if(mode=="Shuffle library")localMix(tracks,from,mode)
+                                                                            else desktopLocalMix(tracks,from,mode){s,pool,limit->
+                                                                                fun native(t:MixTrack)=NativeQueueMix.Track(t.id,t.title,t.artist)
+                                                                                NativeQueueMix.order(native(s),listOf(pool.map(::native)),true,limit)?.map{it.id}
+                                                                            }
+                                                                        }
+                                                                        if(latestPlayer!==p||!p.isConnected||revision!=mixRevision||
+                                                                            library!=snapshot||p.shuffleModeEnabled||
+                                                                            p.currentMediaItemIndex!=now||p.mediaItemCount!=timeline.size||
+                                                                            timeline.indices.any{p.getMediaItemAt(it)!=timeline[it]}||
+                                                                            !p.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)){
+                                                                            error="Queue changed; mix discarded."
+                                                                        }else if(ids==null){
+                                                                            error="Native queue mix unavailable; queue unchanged."
+                                                                        }else if(ids.isEmpty()){
+                                                                            error="No matching tracks in your local library."
+                                                                        }else{
+                                                                            val byId=snapshot.associateBy{it.uri}
+                                                                            val replacement=ids.mapNotNull{byId[it]?.item()}
+                                                                            if(replacement.size==ids.size){
+                                                                                p.replaceMediaItems(now+1,timeline.size,replacement)
+                                                                            }
+                                                                        }
+                                                                    }catch(e:CancellationException){throw e}
+                                                                    catch(_:Exception){error="Queue mix failed; please retry."}
+                                                                    finally{mixRunning=false}
+                                                                }
                                                             }
                                                         }
                                                     }

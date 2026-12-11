@@ -14,5 +14,20 @@ fun main() {
     check(localMix(songs, seed, "Shuffle library", Random(1)).toSet() == setOf("2", "3", "4", "5"))
     check(localMix(songs, MixTrack("5", "", ""), "Artist").isEmpty())
     check(localMix(songs, seed, "AI Mix").isEmpty())
-    println("Theme catalog and local mixes: 10 checks passed")
+    val named=songs.map{it.copy(title="Track "+it.id)}
+    val from=seed.copy(title="Seed")
+    check(desktopLocalMix(named,from,"Artist"){s,pool,limit->
+        check(s==from&&limit==30&&pool.map{it.id}==listOf("2","3"))
+        listOf("3","2")
+    }==listOf("3","2"))
+    check(desktopLocalMix(named,from,"Album"){_,pool,limit->
+        check(limit==35&&pool.map{it.id}==listOf("2"))
+        listOf("2")
+    }==listOf("2"))
+    check(desktopLocalMix(named,from,"Artist"){_,_,_->listOf("1")}==null)
+    check(desktopLocalMix(named,from,"Artist"){_,_,_->listOf("2","2")}==null)
+    check(desktopLocalMix(named,from,"Artist"){_,_,_->null}==null)
+    check(desktopLocalMix(named,from,"AI Mix"){_,_,_->error("unsupported")}==null)
+    check(desktopLocalMix(named,from.copy(artist="missing"),"Artist"){_,_,_->error("empty")}==emptyList<String>())
+    println("Theme catalog, local mixes and desktop mix pool checks passed")
 }

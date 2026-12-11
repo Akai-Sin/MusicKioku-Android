@@ -138,3 +138,6 @@ On Windows, set `$env:GH_CONFIG_DIR = 'C:\Users\Test\AppData\Roaming\GitHub CLI'
 
 ### Phase 4 — desktop queue mix bridge
 CI 48858208147 passed for authorized direct FLAC export. The next step connects the already imported, unmodified desktop diversity_interleave to a bounded Kotlin/JNI metadata adapter. Ordered candidate pools retain original track IDs and return validated source indices. Input caps: 20,000 candidates, 64 pools, 1,000 results and 8 MiB UTF-8 metadata. Three Rust adapter tests cover parity, invalid pool boundaries and candidate identity. No provider discovery, no AI claims and no active queue/UI changes yet. Full Android CI pending; PC remains read-only.
+
+### Phase 4 — local queue mix integration
+CI 48860289135 passed the native queue mix bridge. Artist and Album use existing local metadata pools and original desktop Rust ordering with the PC 30/35 limits. Shuffle Library retains the existing whole-library shuffle. Worker results are revalidated against the current controller, library, timeline and revision before replacing only Up Next; when shuffle is enabled the user must disable it first to avoid stale native timeline indices. No provider recommendation discovery yet; CI pending and no device validation. No PC writes.

@@ -100,6 +100,8 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
     var showInfo by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
     var urlTitle by remember { mutableStateOf("") }
+    var urlFlac by remember { mutableStateOf(false) }
+    fun closeUrlDialog(){url="";urlTitle="";urlFlac=false;addUrl=false}
     var error by remember { mutableStateOf("") }
     var activeId by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
@@ -516,7 +518,50 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
             dismissButton = { TextButton(onClick = { lyricConsent = false; lookupSong = null }) { Text("Cancel") } }
         )
         if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState())) { Text(title);Text(streamInfo,color=Muted);AudioOutputSummary();Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");if(duration>0){val buffered=(buffer.toFloat()/duration).coerceIn(0f,1f);LinearProgressIndicator(progress={buffered},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp));Text("${(buffered*100).toInt()}% of track buffered",color=Muted)};Text("Reported media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
-        if(addUrl) AlertDialog(onDismissRequest={addUrl=false},title={Text("Add direct audio URL")},text={Column { OutlinedTextField(url,{url=it},label={Text("HTTPS media URL")});OutlinedTextField(urlTitle,{urlTitle=it},label={Text("Title")});Text("Only direct media URLs you are authorized to access.",color=Muted) }},confirmButton={TextButton(onClick={val u=Uri.parse(url.trim());if(u.scheme=="https" && !u.host.isNullOrBlank() && u.userInfo==null){persist((library+Song(u.toString(),urlTitle.ifBlank{u.lastPathSegment?:"Audio"})).distinctBy{it.uri});url="";urlTitle="";addUrl=false}else error="Enter a valid HTTPS audio URL."}){Text("Add")}},dismissButton={TextButton(onClick={addUrl=false}){Text("Cancel")}})
+        if(addUrl) AlertDialog(
+            onDismissRequest={closeUrlDialog()},
+            title={Text("Add direct audio URL")},
+            text={
+                Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    OutlinedTextField(url,{url=it},label={Text("HTTPS media URL")},singleLine=true)
+                    OutlinedTextField(urlTitle,{urlTitle=it},label={Text("Title")},singleLine=true)
+                    Text("Source format")
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(selected=!urlFlac,onClick={urlFlac=false})
+                        Text("Automatic (Media3)",Modifier.clickable{urlFlac=false})
+                    }
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(selected=urlFlac,onClick={urlFlac=true})
+                        Text("Direct FLAC",Modifier.clickable{urlFlac=true})
+                    }
+                    Text(if(urlFlac)
+                        "For direct FLAC files. Native DSP requires HTTPS byte ranges and a strong ETag; unsupported sources fall back to Media3."
+                        else "Let Media3 detect the audio or manifest format.",color=Muted)
+                    Text("Only direct media URLs you are authorized to access. Do not include private credentials.",color=Muted)
+                }
+            },
+            confirmButton={
+                TextButton(onClick={
+                    val value=url.trim()
+                    if(!DirectAudioSource.validHttps(value)){
+                        error="Enter a valid HTTPS media URL without embedded credentials or fragments."
+                    }else{
+                        val declared=if(urlFlac)DirectAudioSource.FLAC else null
+                        val existing=library.firstOrNull{it.uri==value}
+                        if(existing!=null){
+                            // Preserve likes, artist, album, playlist IDs and lyrics.
+                            persist(library.map{if(it.uri==value)
+                                it.copy(title=urlTitle.trim().ifBlank{it.title},mimeType=declared) else it})
+                        }else{
+                            val name=urlTitle.trim().ifBlank{Uri.parse(value).lastPathSegment?:"Audio"}
+                            persist(library+Song(value,name,mimeType=declared))
+                        }
+                        closeUrlDialog()
+                    }
+                }){Text("Add / Update")}
+            },
+            dismissButton={TextButton(onClick={closeUrlDialog()}){Text("Cancel")}}
+        )
         if(error.isNotBlank()) AlertDialog(onDismissRequest={error=""},title={Text("MusicKioku")},text={Text(error)},confirmButton={TextButton(onClick={error=""}){Text("OK")}})
     }
     }

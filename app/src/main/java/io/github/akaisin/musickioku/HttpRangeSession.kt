@@ -35,6 +35,60 @@ internal class RangeCancellation:AutoCloseable {
     }
 }
 
+/** Owns the active range session and at most one adopted next session.
+ * Attach this group to the playback request's cancellation owner before
+ * opening the initial HTTP stream. The caller must clear any queued native
+ * decoder before discarding its owner, and only promote after native
+ * generation changes. Closing the group wakes both network-backed decoders.
+ * Never perform resource cleanup while holding the group monitor.
+ */
+internal class RangeHandoffOwners:AutoCloseable {
+    val initial=RangeCancellation()
+    private var current:RangeCancellation?=initial
+    private var next:RangeCancellation?=null
+    private var stopped=false
+
+    /** Transfer ownership only on success; rejected candidates stay with
+     * the caller. The current owner cannot also be a speculative owner.
+     */
+    @Synchronized fun adopt(candidate:RangeCancellation):Boolean {
+        if(stopped||next!=null||candidate===current||!candidate.active())return false
+        next=candidate
+        return true
+    }
+
+    /** Return the retired owner so the caller can clean it up away from
+     * the renderer. The newly active owner remains cancellable by close().
+     * Identity matching prevents stale handoff acknowledgements.
+     */
+    @Synchronized fun promote(expected:RangeCancellation):RangeCancellation? {
+        if(stopped||next!==expected||!expected.active())return null
+        val old=current?:return null
+        current=expected
+        next=null
+        return old
+    }
+
+    /** Detach a queued owner only after the corresponding native decoder
+     * has been cleared. The returned owner must be closed by the caller.
+     */
+    @Synchronized fun discard(expected:RangeCancellation):RangeCancellation? {
+        if(stopped||next!==expected)return null
+        next=null
+        return expected
+    }
+
+    override fun close(){
+        val owned=synchronized(this){
+            if(stopped)return
+            stopped=true
+            listOfNotNull(current,next).also{current=null;next=null}
+        }
+        // Close both even if one cleanup reports a failure.
+        owned.forEach{runCatching{it.close()}}
+    }
+}
+
 /** Worker-only transport for an explicitly supplied, authorized HTTPS file.
  * No provider discovery, redirects, credential injection or playback selection.
  * A strong validator is required so ranges cannot combine different revisions.

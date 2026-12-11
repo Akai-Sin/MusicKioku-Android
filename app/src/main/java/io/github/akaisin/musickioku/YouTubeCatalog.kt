@@ -57,6 +57,17 @@ class YouTubeCatalog {
     }
 
     @Synchronized
+    internal fun playlist(id:String,continuation:String?=null):CatalogParser.PlaylistPage{
+        require(CatalogParser.validGuestPlaylist(id))
+        val body=if(continuation==null)JSONObject().put("browseId","VL$id")
+        else{
+            require(CatalogParser.validBrowseParams(continuation))
+            JSONObject().put("continuation",continuation)
+        }
+        return CatalogParser.playlistPage(call("browse",body),continuation!=null)
+    }
+
+    @Synchronized
     internal fun radio(seedId: String, artistMixId: String? = null): List<CatalogTrack> {
         require(ProviderMixPools.validId(MixProvider.YOUTUBE, seedId))
         fun body() = JSONObject().put("enablePersistentPlaylistPanel", true).put("isAudioOnly", true)

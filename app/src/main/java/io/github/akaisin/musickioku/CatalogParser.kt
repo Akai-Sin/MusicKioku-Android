@@ -43,7 +43,8 @@ object CatalogParser {
         .mapNotNull { it.optJSONObject("musicResponsiveListItemRenderer")?.let(::parseRow) }
 
     internal data class HomeChip(val title: String, val params: String?, val selected: Boolean)
-    internal data class HomeCard(val title: String, val subtitle: String, val url: String, val track: CatalogTrack? = null)
+    internal data class HomeCard(val title: String, val subtitle: String, val url: String,
+        val track: CatalogTrack? = null, val guestPlaylistId: String? = null)
     internal data class HomeShelf(val title: String, val tracks: List<CatalogTrack>, val cards: List<HomeCard>)
     internal data class HomePage(val chips: List<HomeChip>, val shelves: List<HomeShelf>, val continuation: String?)
 
@@ -112,7 +113,62 @@ object CatalogParser {
             pageType(card) in artistPages && artistBrowseId.matches(id) -> "https://music.youtube.com/browse/$id"
             else -> return null
         }
-        return HomeCard(title, text(subtitle), url)
+        val publicList=(playlist ?: id.removePrefix("VL").takeIf {
+            pageType(card)=="MUSIC_PAGE_TYPE_PLAYLIST"
+        })?.takeIf(::validGuestPlaylist)
+        return HomeCard(title, text(subtitle), url, guestPlaylistId=publicList)
+    }
+
+    // Only public playlist identifiers from guest metadata. Account lists
+    // such as LM and private library browse endpoints are not guest inputs.
+    internal fun validGuestPlaylist(id:String):Boolean =
+        id.length in 3..150 && playlistId.matches(id) &&
+            listOf("PL","RD","OLAK5uy_","UU").any{ id.startsWith(it) && id.length>it.length }
+
+    internal data class PlaylistPage(val title:String?,val tracks:List<CatalogTrack>,val continuation:String?)
+
+    internal fun playlistPage(root:JSONObject,continuation:Boolean):PlaylistPage {
+        var title:String?=null
+        var shelf:JSONObject?=null
+        val rows=if(!continuation){
+            val page=root.optJSONObject("contents")?.optJSONObject("twoColumnBrowseResultsRenderer")
+                ?:error("Unexpected YouTube Music playlist response.")
+            val headers=page.optJSONArray("tabs")?.optJSONObject(0)?.optJSONObject("tabRenderer")
+                ?.optJSONObject("content")?.optJSONObject("sectionListRenderer")?.optJSONArray("contents")
+            val header=objects(headers).firstNotNullOfOrNull{entry->
+                entry.optJSONObject("musicResponsiveHeaderRenderer") ?:
+                    entry.optJSONObject("musicEditablePlaylistDetailHeaderRenderer")?.optJSONObject("header")
+                        ?.optJSONObject("musicResponsiveHeaderRenderer")
+            }?:error("Missing YouTube Music playlist header.")
+            title=text(header.optJSONObject("title")).takeIf(String::isNotBlank)
+                ?:error("Missing playlist title.")
+            val sections=page.optJSONObject("secondaryContents")?.optJSONObject("sectionListRenderer")?.optJSONArray("contents")
+            shelf=objects(sections).firstNotNullOfOrNull{
+                it.optJSONObject("musicPlaylistShelfRenderer")?:it.optJSONObject("musicShelfRenderer")
+            }?:error("Missing YouTube Music playlist shelf.")
+            shelf?.optJSONArray("contents")
+        }else{
+            val appended=objects(root.optJSONArray("onResponseReceivedActions")).firstNotNullOfOrNull{
+                it.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+            }
+            if(appended!=null)appended else{
+                val cont=root.optJSONObject("continuationContents")
+                shelf=cont?.optJSONObject("musicPlaylistShelfContinuation")?:cont?.optJSONObject("musicShelfContinuation")
+                shelf?.optJSONArray("contents")
+            }
+        }?:error("Unexpected YouTube Music playlist rows.")
+        val items=objects(rows)
+        // Preserve repeated playlist entries and source order. These are
+        // metadata rows, not a recommendation pool or a deduplicated queue.
+        val tracks=items.mapNotNull{
+            it.optJSONObject("musicResponsiveListItemRenderer")?.let(::parseRow)
+        }.take(500)
+        val token=items.firstNotNullOfOrNull{
+            it.optJSONObject("continuationItemRenderer")?.optJSONObject("continuationEndpoint")
+                ?.optJSONObject("continuationCommand")?.optString("token")?.takeIf(::validBrowseParams)
+        }?:shelf?.optJSONArray("continuations")?.optJSONObject(0)?.optJSONObject("nextContinuationData")
+            ?.optString("continuation")?.takeIf(::validBrowseParams)
+        return PlaylistPage(title,tracks,token)
     }
 
     private fun videoType(nav: JSONObject?): String? = nav?.optJSONObject("watchEndpoint")

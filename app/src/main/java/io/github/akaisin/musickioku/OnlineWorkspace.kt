@@ -30,6 +30,7 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     var submitted by remember { mutableStateOf("") }
     var failure by remember { mutableStateOf("") }
     var mixSeed by remember { mutableStateOf<CatalogTrack?>(null) }
+    var playlistCard by remember { mutableStateOf<CatalogParser.HomeCard?>(null) }
     var showHome by remember { mutableStateOf(page == "Home") }
     var home by remember { mutableStateOf<CatalogParser.HomePage?>(null) }
     var homeTokens by remember { mutableStateOf(emptySet<String>()) }
@@ -118,7 +119,8 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
                         }
                         items(shelf.cards) { card ->
                             YouTubeCatalogRow(card.title, card.subtitle, { open(Uri.parse(card.url)) },
-                                card.track?.let { track -> { mixSeed = track } })
+                                card.track?.let { track -> { mixSeed = track } },
+                                onBrowse=card.guestPlaylistId?.let { { playlistCard=card } })
                         }
                     }
                     val next = feed.continuation
@@ -143,6 +145,15 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
         TextButton(onClick={open(Uri.parse("https://open.spotify.com/"))}){Text("Open Spotify")}
     }
     if(failure.isNotBlank()) Text(failure,color=MaterialTheme.colorScheme.error)
+    playlistCard?.let { card ->
+        val id=card.guestPlaylistId
+        if(id!=null) key(id){
+            GuestPlaylistDialog(catalog,id,card.title,
+                onOpen={open(Uri.parse(it))},
+                onMix={playlistCard=null;mixSeed=it},
+                onDismiss={playlistCard=null})
+        }
+    }
     mixSeed?.let { track ->
         ProviderMixDialog(
             title = track.title,
@@ -160,13 +171,15 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
 }
 
 @Composable
-private fun YouTubeCatalogRow(title: String, subtitle: String, onOpen: () -> Unit, onMix: (() -> Unit)?) {
+private fun YouTubeCatalogRow(title: String, subtitle: String, onOpen: () -> Unit,
+    onMix: (() -> Unit)?, onBrowse:(()->Unit)?=null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, fontWeight = FontWeight.SemiBold)
             if (subtitle.isNotBlank()) Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         TextButton(onClick = onOpen) { Text("Open") }
+        if(onBrowse!=null)TextButton(onClick=onBrowse){Text("Tracks")}
         if (onMix != null) TextButton(onClick = onMix) { Text("Mix") }
     }
 }

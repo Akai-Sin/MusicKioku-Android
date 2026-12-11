@@ -81,3 +81,5 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 | Provider search pools | Guest YouTube uses radio and validated artist/album pages. The Home feed supplies the song shelves for Smart Mix alongside radio and artist search. OAuth Spotify Artist and Album mixes use authorized album metadata, artist release pages and the existing search scope. Both retain original Rust mix ordering where the desktop does and open results in official services. | Playlist pools, account-specific radio, authorized native playback and refresh; live OAuth and device validation |
 
 | Spotify discovery subset | OAuth Similar and Smart Mix use search, artist release and optional liked tracks through original Rust mixer (CI pending) | Actual Spotify station, related artists, Home and playlist pools unavailable in current adapter; native playback and refresh still pending |
+
+| Guest playlist browser | Public YouTube Home playlists, ordered metadata and bounded explicit paging; CI pending | Account library, playlist edits, Spotify playlist scopes, authorized playback and real API validation |

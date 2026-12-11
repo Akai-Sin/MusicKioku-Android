@@ -129,6 +129,40 @@ class CatalogParserTest {
         assertEquals("12345678901", second.shelves.single().tracks.single().id)
     }
 
+    @Test fun guestPlaylistPreservesRepeatedEntriesAndContinuationShapes(){
+        val title=JSONObject().put("runs",JSONArray(listOf(run("Public playlist"))))
+        val header=JSONObject().put("musicResponsiveHeaderRenderer",JSONObject().put("title",title))
+        val cursor=JSONObject().put("continuationItemRenderer",JSONObject().put("continuationEndpoint",
+            JSONObject().put("continuationCommand",JSONObject().put("token","cursor_123"))))
+        val shelf=JSONObject().put("musicPlaylistShelfRenderer",JSONObject().put("contents",
+            JSONArray(listOf(row("abcdefghijk"),row("abcdefghijk"),row("invalid"),cursor))))
+        val page=JSONObject().put("tabs",browseTabs(sectionList(header))).put("secondaryContents",sectionList(shelf))
+        val first=CatalogParser.playlistPage(JSONObject().put("contents",JSONObject()
+            .put("twoColumnBrowseResultsRenderer",page)),false)
+        assertEquals("Public playlist",first.title)
+        assertEquals(listOf("abcdefghijk","abcdefghijk"),first.tracks.map{it.id})
+        assertEquals("cursor_123",first.continuation)
+        val more=JSONObject().put("onResponseReceivedActions",JSONArray(listOf(JSONObject()
+            .put("appendContinuationItemsAction",JSONObject().put("continuationItems",JSONArray(listOf(row("12345678901"))))))))
+        val appended=CatalogParser.playlistPage(more,true)
+        assertNull(appended.title);assertNull(appended.continuation)
+        assertEquals("12345678901",appended.tracks.single().id)
+        val legacy=JSONObject().put("continuationContents",JSONObject().put("musicPlaylistShelfContinuation",
+            JSONObject().put("contents",JSONArray(listOf(row("12345678902"))))
+                .put("continuations",JSONArray(listOf(JSONObject().put("nextContinuationData",
+                    JSONObject().put("continuation","https://untrusted")))))))
+        assertNull(CatalogParser.playlistPage(legacy,true).continuation)
+        assertEquals("12345678902",CatalogParser.playlistPage(legacy,true).tracks.single().id)
+        assertTrue(CatalogParser.validGuestPlaylist("PLexample"))
+        assertTrue(CatalogParser.validGuestPlaylist("RDCLAKexample"))
+        assertFalse(CatalogParser.validGuestPlaylist("LM"))
+        assertFalse(CatalogParser.validGuestPlaylist("https://untrusted"))
+        assertFalse(CatalogParser.validGuestPlaylist("FEmusic_liked_videos"))
+    }
+
+    @Test(expected=IllegalStateException::class)
+    fun guestPlaylistRejectsUnknownResponse(){CatalogParser.playlistPage(JSONObject(),false)}
+
     private fun radioRow(id: String, video: Boolean = false, wrap: Boolean = false): JSONObject {
         val track = JSONObject().put("videoId", id)
             .put("title", JSONObject().put("runs", JSONArray(listOf(run("Title $id")))))

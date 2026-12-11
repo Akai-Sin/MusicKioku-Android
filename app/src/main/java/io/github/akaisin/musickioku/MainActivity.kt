@@ -100,8 +100,8 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
     var showInfo by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
     var urlTitle by remember { mutableStateOf("") }
-    var urlFlac by remember { mutableStateOf(false) }
-    fun closeUrlDialog(){url="";urlTitle="";urlFlac=false;addUrl=false}
+    var urlFormat by remember { mutableStateOf<DirectAudioSource.Format?>(null) }
+    fun closeUrlDialog(){url="";urlTitle="";urlFormat=null;addUrl=false}
     var error by remember { mutableStateOf("") }
     var activeId by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
@@ -526,17 +526,15 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                     OutlinedTextField(url,{url=it},label={Text("HTTPS media URL")},singleLine=true)
                     OutlinedTextField(urlTitle,{urlTitle=it},label={Text("Title")},singleLine=true)
                     Text("Source format")
-                    Row(verticalAlignment=Alignment.CenterVertically){
-                        RadioButton(selected=!urlFlac,onClick={urlFlac=false})
-                        Text("Automatic (Media3)",Modifier.clickable{urlFlac=false})
+                    (listOf(null) + DirectAudioSource.Format.entries).forEach { format ->
+                        Row(verticalAlignment=Alignment.CenterVertically){
+                            RadioButton(selected=urlFormat==format,onClick={urlFormat=format})
+                            Text(format?.label ?: "Automatic (Media3)",Modifier.clickable{urlFormat=format})
+                        }
                     }
-                    Row(verticalAlignment=Alignment.CenterVertically){
-                        RadioButton(selected=urlFlac,onClick={urlFlac=true})
-                        Text("Direct FLAC",Modifier.clickable{urlFlac=true})
+                    if (urlFormat in listOf(DirectAudioSource.Format.FLAC, DirectAudioSource.Format.OPUS)) {
+                        Text("Native DSP requires HTTPS byte ranges and a strong ETag.",color=Muted)
                     }
-                    Text(if(urlFlac)
-                        "For direct FLAC files. Native DSP requires HTTPS byte ranges and a strong ETag; unsupported sources fall back to Media3."
-                        else "Let Media3 detect the audio or manifest format.",color=Muted)
                     Text("Only direct media URLs you are authorized to access. Do not include private credentials.",color=Muted)
                 }
             },
@@ -546,7 +544,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                     if(!DirectAudioSource.validHttps(value)){
                         error="Enter a valid HTTPS media URL without embedded credentials or fragments."
                     }else{
-                        val declared=if(urlFlac)DirectAudioSource.FLAC else null
+                        val declared=urlFormat?.mime
                         val existing=library.firstOrNull{it.uri==value}
                         if(existing!=null){
                             // Preserve likes, artist, album, playlist IDs and lyrics.

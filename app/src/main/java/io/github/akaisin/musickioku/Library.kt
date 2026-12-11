@@ -5,6 +5,7 @@ import android.net.Uri
 import android.media.MediaMetadataRetriever
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -22,6 +23,20 @@ data class Song(val uri: String, val title: String, val artist: String = "", val
  */
 internal object DirectAudioSource {
     const val FLAC = "audio/flac"
+
+    enum class Format(val mime: String, val label: String, val nativeId: Int) {
+        FLAC(DirectAudioSource.FLAC, "Direct FLAC", 0),
+        DASH(MimeTypes.APPLICATION_MPD, "DASH FLAC", 1),
+        HLS(MimeTypes.APPLICATION_M3U8, "HLS AAC", 2),
+        OPUS(MimeTypes.AUDIO_OPUS, "Opus (WebM or Ogg)", 3);
+
+        companion object {
+            fun fromMime(mime: String?): Format? = when (mime) {
+                "audio/x-flac" -> FLAC
+                else -> entries.firstOrNull { it.mime == mime }
+            }
+        }
+    }
     fun validHttps(value: String): Boolean {
         val parsed = runCatching { URI(value) }.getOrNull() ?: return false
         return parsed.scheme == "https" && !parsed.host.isNullOrBlank() &&
@@ -31,10 +46,7 @@ internal object DirectAudioSource {
 
     fun mime(uri: String, declared: String?): String? {
         if (!validHttps(uri)) return null
-        return when (declared) {
-            FLAC, "audio/x-flac" -> FLAC
-            else -> null
-        }
+        return Format.fromMime(declared)?.mime
     }
 }
 class Library(context: Context) {

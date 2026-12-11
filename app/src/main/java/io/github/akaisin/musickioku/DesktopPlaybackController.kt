@@ -29,6 +29,7 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
     // blocking HTTPS disconnect never runs on the service/main control thread.
     private var closing=false
     private var rangeId:Long?=null
+    private var rangeFormat:DirectAudioSource.Format?=null
     private var activeRange:RangeCancellation?=null
     private val rangeCleanup=Executors.newSingleThreadExecutor{r->
         Thread(r,"MusicKioku-RangeCancel").apply{isDaemon=true}
@@ -59,24 +60,25 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
     private val worker=Thread({runWorker()},"MusicKioku-RustPlayback").apply{isDaemon=true;start()}
     @Synchronized
     fun play(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0):Boolean{
-        return start(uri,rate,atMs,initiallyPaused,trackUid,false)
+        return start(uri,rate,atMs,initiallyPaused,trackUid,null)
     }
-    /** Internal explicit entry point for an authorized direct native FLAC URL.
+    /** Internal explicit entry point for an authorized HTTPS audio URL.
      * Provider eligibility and audio focus are the caller's responsibility.
      */
     @Synchronized
-    fun playRange(uri:Uri,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0):Boolean{
+    fun playRange(uri:Uri,format:DirectAudioSource.Format,rate:Int,atMs:Long=0,initiallyPaused:Boolean=false,trackUid:Long=0):Boolean{
         if(rawDeviceId!=null||rangeUri(uri)==null||atMs !in 0L until 43_200_000L)return false
-        return start(uri,rate,atMs,initiallyPaused,trackUid,true)
+        return start(uri,rate,atMs,initiallyPaused,trackUid,format)
     }
     private fun rangeUri(uri:Uri):URI?=runCatching{URI(uri.toString())}.getOrNull()
         ?.takeIf{it.scheme=="https"&&it.host!=null&&it.userInfo==null&&it.fragment==null}
-    private fun start(uri:Uri,rate:Int,atMs:Long,initiallyPaused:Boolean,trackUid:Long,range:Boolean):Boolean{
+    private fun start(uri:Uri,rate:Int,atMs:Long,initiallyPaused:Boolean,trackUid:Long,format:DirectAudioSource.Format?):Boolean{
         if(closing||rate !in 8000..192000||atMs<0)return false
         seeks.clear();manuals.clear();rejectedManual=null;lastRoute=null;lastFailure=null
         immediatePause=initiallyPaused;nextOffer=null
         if(!commands.play(uri,rate,atMs,initiallyPaused,trackUid))return false
-        rangeId=if(range)commands.snapshot.id else null
+        rangeId=if(format!=null)commands.snapshot.id else null
+        rangeFormat=format
         cancelRangeLocked()
         return true
     }
@@ -130,7 +132,7 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
         seeks.clear();manuals.clear();commands.close()
         rangeId=null;cancelRangeLocked();rangeCleanup.shutdown()
     }
-    private data class Selection(val owner:RangeCancellation?)
+    private data class Selection(val owner:RangeCancellation?,val format:DirectAudioSource.Format?)
     private fun runWorker(){
         var previous=0L
         try{
@@ -145,15 +147,16 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
                     else {
                         val owner=if(rangeId==r.id)RangeCancellation() else null
                         if(owner!=null)activeRange=owner
-                        Selection(owner)
+                        Selection(owner,if(owner!=null)rangeFormat else null)
                     }
                 }?:continue
                 val owner=selection.owner
                 val result=if(owner!=null){
                     try{
                         val url=rangeUri(r.source)
-                        if(url==null)PcmOutputPump.Result.SOURCE_ERROR
-                        else DesktopAudioTrackOutput.playRangeFlac(app,url,r.rate,r.atMs,owner,
+                        val format=selection.format
+                        if(url==null||format==null)PcmOutputPump.Result.SOURCE_ERROR
+                        else DesktopAudioTrackOutput.playOnline(app,url,format,r.rate,r.atMs,owner,
                             paused={commands.isPaused(r.id)},hardPause={immediatePause},volume={volume},
                             tempo={tempo},effects={effects},trackUid=r.trackUid,
                             nextOffer={nextOffer?.takeIf{it.requestId==r.id}},

@@ -68,4 +68,6 @@ The [desktop-first contract](DESKTOP_PORT.md) supersedes previous Android-specif
 
 ### Current Phase 3 handoff
 
-Advance to DASH/HLS/Opus streaming, following the pinned desktop reference and the existing Android playback architecture. Track automated verification per commit. Physical-device playback and RAM validation remain deferred.
+Baseline [Android APK #74](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48842238543) succeeded for `ca821a8f99adb66cf75223ac6a34b6ac2e4eee9d`. [Artifact containing MusicKioku.apk](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48842238543/artifacts/16554607949).
+
+DASH FLAC, HLS AAC and WebM/Ogg Opus are connected to the existing HTTPS Rust DSP path for explicitly declared direct sources. CI verification pending. Physical-device playback, network conditions and RAM validation remain deferred.

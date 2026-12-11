@@ -9,13 +9,15 @@ fn registry()->&'static Mutex<HashMap<i64,Arc<RangeBuffer>>>{
     R.get_or_init(||Mutex::new(HashMap::new()))
 }
 pub(crate) fn get(id:i64)->Option<Arc<RangeBuffer>>{registry().lock().ok()?.get(&id).cloned()}
-fn create(total:u64,head:bool)->Option<i64>{
-    let buffer=RangeBuffer::new(total,head)?;
+fn register(buffer:Arc<RangeBuffer>)->Option<i64>{
     let mut map=registry().lock().ok()?;
     if map.len()>=MAX_SESSIONS{return None;}
     let id=NEXT.fetch_add(1,Ordering::Relaxed);
     if id<=0{return None;}
     map.insert(id,buffer);Some(id)
+}
+fn create(total:u64,head:bool)->Option<i64>{
+    RangeBuffer::new(total,head).and_then(register)
 }
 fn close(id:i64){
     let buffer=registry().lock().ok().and_then(|mut map|map.remove(&id));
@@ -26,6 +28,13 @@ fn yes(f:impl FnOnce()->bool)->jboolean{u8::from(catch_unwind(AssertUnwindSafe(f
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_create(
     _env:JNIEnv,_obj:JObject,total:jlong,head:jboolean)->jlong{
     catch_unwind(AssertUnwindSafe(||if total<=0{-1}else{create(total as u64,head!=0).unwrap_or(-1)})).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_createSegments(
+    _env:JNIEnv,_obj:JObject,count:jint,head:jboolean)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        RangeBuffer::segmented(count as usize,head!=0).and_then(register).unwrap_or(-1)
+    })).unwrap_or(-1)
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_claim(
@@ -48,9 +57,25 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_pu
     yes(||{
         if index<0||index>8193||start<0||end<start||token<=0||end-start>=262144{return false;}
         if env.get_array_length(&data).ok()!=Some((end-start+1) as i32){return false;}
-        let Some(b)=get(id)else{return false;};
+        let Some(b)=get(id).filter(|buffer| buffer.total()>0)else{return false;};
         let Ok(bytes)=env.convert_byte_array(&data)else{return false;};
         b.publish(Claim{index:index as usize,start:start as u64,end:end as u64,token:token as u64},bytes)
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_publishSegment(
+    env:JNIEnv,_obj:JObject,id:jlong,index:jlong,token:jlong,data:JByteArray,mpeg_ts:jboolean)->jboolean{
+    yes(||{
+        let Some(b)=get(id)else{return false;};
+        if index<0||token<=0||!b.segment_count().is_some_and(|count| (index as usize)<count){return false;}
+        let Ok(length)=env.get_array_length(&data)else{return false;};
+        if length as usize>crate::range_buffer::MAX_SEGMENT_BYTES{return false;}
+        let Ok(bytes)=env.convert_byte_array(&data)else{return false;};
+        let bytes=if mpeg_ts!=0 && !bytes.is_empty(){
+            let Ok(aac)=crate::hls::unpack_audio(&bytes)else{return false;};
+            Vec::from(aac)
+        }else{bytes};
+        b.publish(Claim{index:index as usize,start:0,end:0,token:token as u64},bytes)
     })
 }
 #[unsafe(no_mangle)]

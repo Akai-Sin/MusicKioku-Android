@@ -16,6 +16,7 @@ internal object NativeMixerTransport {
     external fun startLocal(fd:Int,start:Long,len:Long,atMs:Long):Long
     // Internal worker entry point. Caller retains and cancels HttpRangeSession.
     external fun startRangeFlac(handle:Long,atMs:Long):Long
+    external fun startOnline(handle:Long,format:Int,starts:DoubleArray,durationMs:Long,atMs:Long):Long
     external fun read(out:FloatArray):Int
     // Internal next-source API, invoked on the output worker.
     external fun prepareNextLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,fadeMs:Int,automix:Boolean,hold:Boolean,triggerMs:Long):Long
@@ -42,7 +43,7 @@ internal object NativeMixerTransport {
 internal data class NextLocalOffer(val requestId:Long,val generation:Long,val uid:Long,val uri:Uri,
     val cue:CueAnalysis?=null,val speed:Float=1f,val fullPreload:Boolean=false)
 
-/** Local and direct FLAC range sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
+/** Local and authorized HTTPS sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
  * PlaybackService's compatible local path: caller must first own media audio focus,
  * stop the old player, and serialize playback commands on a dedicated worker.
  * No alternate user-facing playback mode or automatic playback is introduced.
@@ -52,20 +53,20 @@ internal object DesktopAudioTrackOutput {
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
         tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onManualRejected:(ManualMailbox.Request<Uri>)->Unit={},onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result =
         play(context,uri,rate,atMs,cancelled,paused,hardPause,volume,tempo,effects,trackUid,nextOffer,
-            seekRequest,manualRequest,onManualRejected,onRoute,onState,null,null)
+            seekRequest,manualRequest,onManualRejected,onRoute,onState,null,null,null)
 
     /** Online output can stage one next FLAC on a separate worker.
      * The request owner cancels both HTTP sessions, even during decoder I/O.
      * Explicit seeks still reopen the session; no raw USB or online overlap.
      */
-    fun playRangeFlac(context:Context,uri:URI,rate:Int,atMs:Long,cancellation:RangeCancellation,
+    fun playOnline(context:Context,uri:URI,format:DirectAudioSource.Format,rate:Int,atMs:Long,cancellation:RangeCancellation,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
         tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},
         trackUid:Long=0,onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->},
         nextOffer:()->NextLocalOffer?={null}):PcmOutputPump.Result {
         try{
             val result=play(context,Uri.parse(uri.toString()),rate,atMs,{!cancellation.active()},paused,hardPause,
-                volume,tempo,effects,trackUid,nextOffer,{null},{null},{},onRoute,onState,uri,cancellation)
+                volume,tempo,effects,trackUid,nextOffer,{null},{null},{},onRoute,onState,uri,format,cancellation)
             return if(!cancellation.active())PcmOutputPump.Result.CANCELLED else result
         }finally{cancellation.close()}
     }
@@ -74,12 +75,13 @@ internal object DesktopAudioTrackOutput {
         paused:()->Boolean,hardPause:()->Boolean,volume:()->Float,tempo:()->RustTempoRequest,
         effects:()->RustEffects,trackUid:Long,nextOffer:()->NextLocalOffer?,seekRequest:()->SeekMailbox.Request<Uri>?,
         manualRequest:()->ManualMailbox.Request<Uri>?,onManualRejected:(ManualMailbox.Request<Uri>)->Unit,
-        onRoute:(Int)->Unit,onState:(Boolean,HandoffClock.Heard)->Unit,rangeUri:URI?,rangeOwner:RangeCancellation?):PcmOutputPump.Result {
+        onRoute:(Int)->Unit,onState:(Boolean,HandoffClock.Heard)->Unit,rangeUri:URI?,onlineFormat:DirectAudioSource.Format?,
+        rangeOwner:RangeCancellation?):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
             (rangeUri==null&&!SourceCompatibility.localCandidate(uri.scheme,uri.authority)) ||
-            (rangeUri!=null&&rangeOwner==null))
+            (rangeUri!=null&&(rangeOwner==null||onlineFormat==null)))
             return PcmOutputPump.Result.SOURCE_ERROR
         if(!NativeOutputLease.acquire())return PcmOutputPump.Result.OUTPUT_ERROR
         var nativeOpen=false
@@ -115,10 +117,7 @@ internal object DesktopAudioTrackOutput {
             if(!NativeMixerTransport.setTempo(appliedTempo.speed,appliedTempo.keepPitch,appliedTempo.semitones))return PcmOutputPump.Result.SOURCE_ERROR
             val duration=if(rangeUri!=null){
                 val owner=owners?.initial?:return PcmOutputPump.Result.SOURCE_ERROR
-                val stream=HttpRangeSession.open(rangeUri,headOnly=true,cancellation=owner)
-                    ?:return if(cancelled())PcmOutputPump.Result.CANCELLED else PcmOutputPump.Result.SOURCE_ERROR
-                if(cancelled())return PcmOutputPump.Result.CANCELLED
-                NativeMixerTransport.startRangeFlac(stream.handle,atMs)
+                startOnline(rangeUri,onlineFormat?:return PcmOutputPump.Result.SOURCE_ERROR,owner,atMs)
             }else{
                 val asset=context.contentResolver.openAssetFileDescriptor(uri,"r")?:return PcmOutputPump.Result.SOURCE_ERROR
                 asset.use{
@@ -126,8 +125,8 @@ internal object DesktopAudioTrackOutput {
                     NativeMixerTransport.startLocal(it.parcelFileDescriptor.fd,it.startOffset,it.length,atMs)
                 }
             }
-            if(duration<=0)return PcmOutputPump.Result.SOURCE_ERROR
             if(cancelled())return PcmOutputPump.Result.CANCELLED
+            if(duration<=0)return PcmOutputPump.Result.SOURCE_ERROR
             val format=AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                 .setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build()
             val minimum=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_FLOAT)
@@ -449,6 +448,27 @@ internal object DesktopAudioTrackOutput {
             cleanupWorker?.shutdown()
             AudioTrackStatus.publish(AudioTrackStats());AudioOutputStatus.sinkInput(null)
             NativeOutputLease.release()
+        }
+    }
+
+    private fun startOnline(uri:URI,format:DirectAudioSource.Format,owner:RangeCancellation,atMs:Long):Long {
+        return when(format){
+            DirectAudioSource.Format.FLAC,DirectAudioSource.Format.OPUS->{
+                val stream=HttpRangeSession.open(uri,cancellation=owner)?:return -1
+                if(!owner.active())return -1
+                if(format==DirectAudioSource.Format.FLAC)NativeMixerTransport.startRangeFlac(stream.handle,atMs)
+                else NativeMixerTransport.startOnline(stream.handle,format.nativeId,DoubleArray(0),0,atMs)
+            }
+            DirectAudioSource.Format.DASH,DirectAudioSource.Format.HLS->{
+                val plan=HttpSegmentSession.resolve(uri,format,owner)?:return -1
+                if(format==DirectAudioSource.Format.DASH&&plan.urls.size==1){
+                    val stream=HttpRangeSession.open(plan.urls.single(),cancellation=owner)?:return -1
+                    return if(owner.active())NativeMixerTransport.startRangeFlac(stream.handle,atMs) else -1
+                }
+                val stream=HttpSegmentSession.open(plan,format,owner)?:return -1
+                if(!owner.active())return -1
+                NativeMixerTransport.startOnline(stream.handle,format.nativeId,plan.starts,plan.durationMs,atMs)
+            }
         }
     }
 }

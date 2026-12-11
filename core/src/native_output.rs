@@ -1,7 +1,7 @@
 //! Worker-confined JNI transport for the desktop single PCM mixer.
 //! No Android UI or MediaSession takeover yet. No network or path opening.
 use crate::{desktop_mixer::{DesktopMixer,Normalize},desktop::limiter::LOOKAHEAD_MS};
-use jni::{JNIEnv,objects::{JObject,JFloatArray},sys::{jint,jlong,jboolean,jfloat,JNI_TRUE,JNI_FALSE}};
+use jni::{JNIEnv,objects::{JObject,JFloatArray,JDoubleArray},sys::{jint,jlong,jboolean,jfloat,JNI_TRUE,JNI_FALSE}};
 use rodio::Source;
 use std::{cell::RefCell,fs::File,io::{self,Read,Seek,SeekFrom},os::{fd::BorrowedFd,unix::fs::FileExt},
     panic::{catch_unwind,AssertUnwindSafe},sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}},time::Duration};
@@ -301,6 +301,31 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_st
             let failed=Arc::new(AtomicBool::new(false));
             let Some((decoder,at,duration))=crate::stream_decoder::open_flac(shared,at_ms as u64,failed.clone())else{return -1;};
             if !s.start(decoder,at){return -1;}
+            s.failed=failed;
+            duration.as_millis() as i64
+        })
+    })).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_startOnline(
+    env:JNIEnv,_obj:JObject,handle:jlong,format:jint,starts:JDoubleArray,duration_ms:jlong,at_ms:jlong)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        use crate::stream::Format;
+        let format = match format { 1=>Format::DashFlac, 2=>Format::Hls, 3=>Format::Opus, _=>return -1 };
+        if handle<=0||duration_ms<0||at_ms<0{return -1;}
+        let Some(shared)=crate::range_jni::get(handle)else{return -1;};
+        let Ok(count)=env.get_array_length(&starts)else{return -1;};
+        if count>8192{return -1;}
+        let mut timeline=vec![0.0; count as usize];
+        if env.get_double_array_region(&starts,0,&mut timeline).is_err(){return -1;}
+        SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            let Some(s)=slot.as_mut()else{return -1;};
+            if s.started{return -1;}
+            let failed=Arc::new(AtomicBool::new(false));
+            let Ok(source)=crate::stream::open(shared,format,timeline,duration_ms as u64,at_ms as u64,failed.clone())else{return -1;};
+            let Some(duration)=source.total_duration()else{return -1;};
+            if !s.start(source,Duration::from_millis(at_ms as u64)){return -1;}
             s.failed=failed;
             duration.as_millis() as i64
         })

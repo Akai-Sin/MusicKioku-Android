@@ -1,8 +1,9 @@
-//! Android adapter for the PC seek-aware byte-range buffer.
+//! Android adapter for the PC seek-aware block buffer.
 //! No HTTP, credentials, URLs or provider-specific logic. Producers must obtain
 //! authorized bytes and validate the HTTP response before publishing them.
 use std::{io::{self,Read,Seek,SeekFrom},sync::{Arc,Condvar,Mutex},time::{Duration,Instant}};
-use crate::stream_layout::{block_count,block_of,block_start,head_blocks,in_window,WORKERS};
+use bytes::Bytes;
+use crate::stream_layout::{block_count,block_of,block_start,head_blocks,in_window,BLOCK,WORKERS};
 
 /// PC stream.rs: ordinary large-file playback uses a sliding window.
 /// Only explicit full-track preload overrides this threshold.
@@ -12,13 +13,37 @@ pub const MAX_RETAINED:u64=256*1024*1024;
 pub const MAX_LENGTH:u64=2*1024*1024*1024;
 const MAX_READERS:usize=2;
 const READ_TIMEOUT:Duration=Duration::from_secs(20);
+const MAX_SEGMENTS: usize = (MAX_LENGTH / BLOCK) as usize;
+pub(crate) const MAX_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+enum Layout {
+    File(u64),
+    Segments,
+}
+
+impl Layout {
+    fn range(self, index: usize) -> (u64, u64) {
+        match self {
+            Self::File(total) => (block_start(index), block_start(index + 1).min(total) - 1),
+            Self::Segments => (0, 0),
+        }
+    }
+
+    fn accepts(self, claim: Claim, length: usize) -> bool {
+        match self {
+            Self::File(_) => length as u64 == claim.end - claim.start + 1,
+            Self::Segments => length <= MAX_SEGMENT_BYTES,
+        }
+    }
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Claim {pub index:usize,pub start:u64,pub end:u64,pub(crate) token:u64}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Work {Fetch(Claim),Wait,Done}
 struct Inner {
-    blocks:Vec<Option<Box<[u8]>>>,
+    blocks:Vec<Option<Bytes>>,
     flights:Vec<Option<u64>>,
     token:u64,
     want:usize,
@@ -32,21 +57,37 @@ struct Inner {
 }
 
 pub struct RangeBuffer {
-    total:u64,
+    layout:Layout,
     inner:Mutex<Inner>,
     changed:Condvar,
 }
 impl RangeBuffer {
     pub fn new(total:u64,head_only:bool)->Option<Arc<Self>>{
         if total==0||total>MAX_LENGTH{return None;}
-        let n=block_count(total);
-        Some(Arc::new(Self{total,inner:Mutex::new(Inner{
+        Some(Self::build(Layout::File(total),block_count(total),total>WINDOWED_FROM,head_only))
+    }
+
+    /// One block per HLS or DASH segment. DASH includes its init segment at zero.
+    pub fn segmented(count: usize, head_only: bool) -> Option<Arc<Self>> {
+        if !(1..=MAX_SEGMENTS).contains(&count) {
+            return None;
+        }
+        Some(Self::build(Layout::Segments, count, count as u64 > WINDOWED_FROM / BLOCK, head_only))
+    }
+
+    fn build(layout: Layout, n: usize, windowed: bool, head_only: bool) -> Arc<Self> {
+        Arc::new(Self{layout,inner:Mutex::new(Inner{
             blocks:(0..n).map(|_|None).collect(),flights:vec![None;n],token:0,want:0,
             wants:Vec::new(),next_reader:0,limit:if head_only{head_blocks().min(n)}else{n},
-            windowed:total>WINDOWED_FROM,retained:0,cancelled:false,error:None,
-        }),changed:Condvar::new()}))
+            windowed,retained:0,cancelled:false,error:None,
+        }),changed:Condvar::new()})
     }
-    pub fn total(&self)->u64{self.total}
+    pub fn total(&self)->u64{
+        match self.layout { Layout::File(total) => total, Layout::Segments => 0 }
+    }
+    pub(crate) fn segment_count(&self) -> Option<usize> {
+        matches!(self.layout, Layout::Segments).then(|| self.inner.lock().unwrap().blocks.len())
+    }
     pub fn is_alive(&self)->bool{let x=self.inner.lock().unwrap();!x.cancelled&&x.error.is_none()}
     pub fn retained(&self)->u64{self.inner.lock().unwrap().retained}
     /// The desktop warm-head gate: all initial configured blocks must be
@@ -83,7 +124,7 @@ impl RangeBuffer {
     }
     pub fn enable_full_preload(&self)->bool{
         let mut x=self.inner.lock().unwrap();
-        if x.cancelled||x.error.is_some()||!x.wants.is_empty()||self.total>MAX_RETAINED{return false;}
+        if x.cancelled||x.error.is_some()||!x.wants.is_empty()||self.total()>MAX_RETAINED{return false;}
         x.limit=x.blocks.len();x.windowed=false;
         self.changed.notify_all();true
     }
@@ -103,22 +144,22 @@ impl RangeBuffer {
                 if x.windowed&&x.wants.is_empty()&&i>=head_blocks(){continue;}
                 x.token=x.token.wrapping_add(1);
                 let token=x.token;x.flights[i]=Some(token);
-                return Work::Fetch(Claim{index:i,start:block_start(i),
-                    end:block_start(i+1).min(self.total)-1,token});
+                let (start,end)=self.layout.range(i);
+                return Work::Fetch(Claim{index:i,start,end,token});
             }
         }
         if missing||x.flights.iter().any(Option::is_some)||(x.windowed&&!x.wants.is_empty()){Work::Wait}else{Work::Done}
     }
     fn valid_claim(&self,x:&Inner,c:Claim)->bool{
         x.flights.get(c.index).copied().flatten()==Some(c.token)&&
-            c.start==block_start(c.index)&&c.end==block_start(c.index+1).min(self.total)-1
+            (c.start,c.end)==self.layout.range(c.index)
     }
     /// Reject late/duplicate claims and incomplete or oversized range bodies.
     pub fn publish(&self,c:Claim,data:Vec<u8>)->bool{
         let mut x=self.inner.lock().unwrap();
         if !self.valid_claim(&x,c){return false;}
         x.flights[c.index]=None;
-        if x.cancelled||x.error.is_some()||data.len() as u64!=c.end-c.start+1{
+        if x.cancelled||x.error.is_some()||!self.layout.accepts(c,data.len()){
             self.changed.notify_all();return false;
         }
         Self::evict(&mut x);
@@ -131,7 +172,7 @@ impl RangeBuffer {
             x.error=Some("stream cache budget exceeded".into());
             self.changed.notify_all();return false;
         }
-        x.blocks[c.index]=Some(data.into_boxed_slice());x.retained+=bytes;
+        x.blocks[c.index]=Some(Bytes::from(data));x.retained+=bytes;
         self.changed.notify_all();true
     }
     /// Retry the same range later. A stale completion cannot overwrite it.
@@ -169,41 +210,57 @@ impl RangeReader{
         if let Some(w)=x.wants.iter_mut().find(|(i,_)|*i==id){w.1=index;}
         RangeBuffer::evict(x);
     }
+
+    /// Returns a complete segment (or the first range block for format probing).
+    pub(crate) fn block_at(&mut self, index: usize) -> io::Result<Bytes> {
+        let mut state = self.shared.inner.lock().unwrap();
+        if index >= state.blocks.len() {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "stream block outside source"));
+        }
+        Self::prioritize(&mut state, self.id, index);
+        self.shared.changed.notify_all();
+        let deadline = Instant::now() + READ_TIMEOUT;
+        loop {
+            if state.cancelled {
+                return Err(io::Error::other("stream cancelled"));
+            }
+            if let Some(error) = &state.error {
+                return Err(io::Error::other(error.clone()));
+            }
+            if let Some(block) = &state.blocks[index] {
+                return Ok(block.clone());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "missing stream block"));
+            }
+            let (guard, _) = self.shared.changed.wait_timeout(state, left).unwrap();
+            state = guard;
+        }
+    }
 }
 impl Read for RangeReader{
     fn read(&mut self,out:&mut [u8])->io::Result<usize>{
-        if out.is_empty()||self.pos>=self.shared.total{return Ok(0);}
+        if out.is_empty()||self.pos>=self.shared.total(){return Ok(0);}
         let idx=block_of(self.pos);
-        let mut x=self.shared.inner.lock().unwrap();
-        Self::prioritize(&mut x,self.id,idx);
-        self.shared.changed.notify_all();
-        let deadline=Instant::now()+READ_TIMEOUT;
-        loop{
-            if x.cancelled{return Err(io::Error::other("stream cancelled"));}
-            if let Some(e)=&x.error{return Err(io::Error::other(e.clone()));}
-            if let Some(block)=&x.blocks[idx]{
-                let off=(self.pos-block_start(idx)) as usize;
-                let n=out.len().min(block.len()-off);
-                out[..n].copy_from_slice(&block[off..off+n]);self.pos+=n as u64;
-                return Ok(n);
-            }
-            let left=deadline.saturating_duration_since(Instant::now());
-            if left.is_zero(){return Err(io::Error::new(io::ErrorKind::TimedOut,"missing stream range"));}
-            let (guard,_)=self.shared.changed.wait_timeout(x,left).unwrap();x=guard;
-        }
+        let block=self.block_at(idx)?;
+        let off=(self.pos-block_start(idx)) as usize;
+        let n=out.len().min(block.len()-off);
+        out[..n].copy_from_slice(&block[off..off+n]);self.pos+=n as u64;
+        Ok(n)
     }
 }
 impl Seek for RangeReader{
     fn seek(&mut self,to:SeekFrom)->io::Result<u64>{
         let new=match to{
             SeekFrom::Start(p)=>i128::from(p),
-            SeekFrom::End(off)=>i128::from(self.shared.total)+i128::from(off),
+            SeekFrom::End(off)=>i128::from(self.shared.total())+i128::from(off),
             SeekFrom::Current(off)=>i128::from(self.pos)+i128::from(off),
         };
-        if new<0||new>i128::from(self.shared.total){return Err(io::Error::new(io::ErrorKind::InvalidInput,"seek outside stream"));}
+        if new<0||new>i128::from(self.shared.total()){return Err(io::Error::new(io::ErrorKind::InvalidInput,"seek outside stream"));}
         self.pos=new as u64;
         let mut x=self.shared.inner.lock().unwrap();
-        if self.pos<self.shared.total{Self::prioritize(&mut x,self.id,block_of(self.pos));}
+        if self.pos<self.shared.total(){Self::prioritize(&mut x,self.id,block_of(self.pos));}
         self.shared.changed.notify_all();Ok(self.pos)
     }
 }
@@ -222,6 +279,28 @@ mod tests{
     use super::*;
     fn claim(b:&RangeBuffer)->Claim{match b.claim(){Work::Fetch(c)=>c,other=>panic!("expected claim, got {other:?}")}}
     fn put(b:&RangeBuffer,c:Claim,v:u8){assert!(b.publish(c,vec![v;(c.end-c.start+1) as usize]));}
+    #[test]
+    fn segments_share_claim_priority_and_retention_without_fixed_byte_lengths() {
+        let count = (WINDOWED_FROM / BLOCK) as usize + 1;
+        let buffer = RangeBuffer::segmented(count, true).unwrap();
+        assert_eq!(buffer.segment_count(), Some(count));
+        assert!(buffer.inner.lock().unwrap().windowed);
+        let first = claim(&buffer);
+        assert_eq!((first.index, first.start, first.end), (0, 0, 0));
+        assert!(buffer.publish(first, vec![17; 300]));
+        let mut reader = buffer.reader().unwrap();
+        assert_eq!(reader.block_at(0).unwrap().len(), 300);
+        let worker = std::thread::spawn(move || reader.block_at(100));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while buffer.inner.lock().unwrap().want != 100 && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        let target = claim(&buffer);
+        assert_eq!(target.index, 100);
+        assert!(buffer.publish(target, vec![5; 1025]));
+        assert_eq!(worker.join().unwrap().unwrap().len(), 1025);
+        assert_eq!(buffer.retained(), 1025);
+    }
     #[test]
     fn ranges_exact_and_stale_claim_rejected(){
         let b=RangeBuffer::new(65536+3,false).unwrap();

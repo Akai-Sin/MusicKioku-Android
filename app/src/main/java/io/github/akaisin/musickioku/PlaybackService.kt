@@ -158,7 +158,7 @@ class PlaybackService : MediaSessionService() {
     private fun modeMessage()=if((session?.player as? DesktopSessionPlayer)?.rawDeviceId!=null)
         "Rust raw USB: exact float mixer required; DAC bits unverified."
         else if((session?.player as? DesktopSessionPlayer)?.rangeMode==true)
-        "Desktop Rust DSP: HTTPS FLAC range, float PCM, Android mixer."
+        "Desktop Rust DSP: HTTPS audio, float PCM, Android mixer."
         else if(session?.player is DesktopSessionPlayer)
         "Desktop Rust DSP: local float PCM, Android mixer."
         else if(activeMode==OutputMode.HI_RES)
@@ -407,7 +407,7 @@ class PlaybackService : MediaSessionService() {
                 CrossfadeStatus.publish("Bypassed in Rust raw USB mode.")
                 PreloadStatus.publish(PreloadReport("Raw output opens each track separately."))
             }else if(key.rangeMode){
-                DspStatus.publish("Desktop Rust DSP: waiting for HTTPS FLAC PCM.")
+                DspStatus.publish("Desktop Rust DSP: waiting for HTTPS audio.")
                 EqualizerStatus.publish(EqStatus("Waiting for native PCM."))
                 CrossfadeStatus.publish("Online FLAC gapless; overlap not yet supported.")
                 PreloadStatus.publish(PreloadReport("Waiting for online next track."))

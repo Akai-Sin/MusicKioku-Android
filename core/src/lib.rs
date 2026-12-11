@@ -78,6 +78,12 @@ mod shuffle_jni;
 // Phase 3: original range geometry and FLAC metadata, Android bounded transport adapter.
 pub mod stream_layout;
 pub mod range_buffer;
+mod dash_flac;
+mod dash_manifest;
+mod hls;
+mod opus;
+mod stream;
+mod online_manifest;
 
 mod range_jni;
 

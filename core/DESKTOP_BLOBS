@@ -7,3 +7,6 @@
 d20fb9e856d366674395e3779f567263620d4c52  core/src/mix.rs
 f8f9098d979d5594027d7a3c5896f446290d2598  core/src/model.rs
 ccaa50faf848726bf80f1271feec601f4aef9ca5  core/src/locale.rs
+ca5fe940115daaaee8b8e9a86b016237209e1cce  core/src/hls/transport.rs
+c252f765299d6b8fe2a12623ab29e539a491cf63  core/src/hls/testdata/aac.ts
+1911a8bda53a30ba37cbc8de859fbb4dcca3e2b2  core/src/testdata/opus.webm

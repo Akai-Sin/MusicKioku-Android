@@ -24,7 +24,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.*
 
-/** MediaSession-facing bridge for local and explicitly selected direct FLAC Rust transport.
+/** MediaSession-facing bridge for local and explicitly selected HTTPS Rust transport.
  * Construct on main and release before another player owns output.
  * Selected by PlaybackService for conservatively preflighted, paused local queues.
  * The service owns exclusive output handoff and fallback.
@@ -34,17 +34,14 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
     internal val rangeMode:Boolean=false):SimpleBasePlayer(Looper.getMainLooper()) {
     init{require(!rangeMode||rawDeviceId==null)}
     companion object{
-        /** Only explicitly identified native FLAC resources, not arbitrary
-         * HTTPS media, manifest URLs, or a provider URL inferred by extension.
-         */
+        /** Native HTTPS routing requires an explicit supported format. */
         fun rangeCandidate(item:MediaItem):Boolean{
             val config=item.localConfiguration?:return false
-            if(config.mimeType !in setOf("audio/flac","audio/x-flac")||
+            if(DirectAudioSource.Format.fromMime(config.mimeType)==null||
                 config.drmConfiguration!=null||config.adsConfiguration!=null||
                 config.subtitleConfigurations.isNotEmpty())return false
             if(item.clippingConfiguration!=MediaItem.ClippingConfiguration.UNSET)return false
-            val url=runCatching{URI(config.uri.toString())}.getOrNull()?:return false
-            return url.scheme=="https"&&url.host!=null&&url.userInfo==null&&url.fragment==null
+            return DirectAudioSource.validHttps(config.uri.toString())
         }
     }
     private val app=context.applicationContext
@@ -251,7 +248,8 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
                 s.state==PlaybackCommands.State.PLAYING&&s.generation==heardGeneration)
                 queue.peekNextFor(s.trackUid,repeat) else null
             val uri=candidate?.item?.localConfiguration?.uri
-            engine.offerNext(if(id!=null&&candidate!=null&&uri!=null&&rangeCandidate(candidate.item))
+            engine.offerNext(if(id!=null&&candidate!=null&&uri!=null&&rangeCandidate(candidate.item)&&
+                DirectAudioSource.Format.fromMime(candidate.item.localConfiguration?.mimeType)==DirectAudioSource.Format.FLAC)
                 NextLocalOffer(id,heardGeneration,candidate.uid,uri,
                     fullPreload=NativePlaybackLifecycle.fullRangePreload(rangePreloadSettings.enabled(),lowRam)) else null)
             return
@@ -328,8 +326,10 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
             fail("Raw output selection or volume changed; Hi-Res fallback required");return
         }
         if((rawDeviceId!=null||rangeMode)&&duration>0)pos=pos.coerceIn(0L,duration-1)
-        val started=if(rangeMode)engine.playRange(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)
-            else engine.play(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)
+        val started=if(rangeMode){
+            val format=DirectAudioSource.Format.fromMime(item.localConfiguration?.mimeType)
+            format!=null&&engine.playRange(uri,format,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)
+        }else engine.play(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)
         if(!started){
             fail("Rust controller unavailable");return
         }

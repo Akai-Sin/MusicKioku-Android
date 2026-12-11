@@ -8,7 +8,7 @@ internal object ProviderMixCatalog {
     fun youtube(catalog:YouTubeCatalog,seed:CatalogTrack,mode:String):List<CatalogTrack>?{
         if (!ProviderMixPools.validId(MixProvider.YOUTUBE, seed.id) || seed.title.isBlank()) return null
         if (mode == "similar") return catalog.radio(seed.id)
-        if (mode == "artist" || mode == "album") return youtubeBrowseMix(catalog, seed, mode)
+        if (mode in setOf("artist", "album", "ai")) return youtubeBrowseMix(catalog, seed, mode)
         val found=LinkedHashMap<String,CatalogTrack>()
         fun convert(t:CatalogTrack)=ProviderMixTrack(t.id,t.title,t.artistNames,t.album)
         val extra: (() -> List<ProviderMixTrack>)? = if (mode.startsWith("mood:") || mode.startsWith("genre:")) {
@@ -30,7 +30,14 @@ internal object ProviderMixCatalog {
             null
         }
 
-        if (mode == "album") {
+        if (mode == "ai") {
+            attempt { catalog.radio(seed.id) }?.let(pools::add)
+            attempt { catalog.home().shelves.asSequence().flatMap { it.tracks.asSequence() }
+                .distinctBy(CatalogTrack::id).take(100).toList() }?.let(pools::add)
+            seed.artistNames.firstOrNull()?.trim()?.take(200)?.takeIf(String::isNotBlank)?.let { artist ->
+                attempt { catalog.search(artist) }?.let(pools::add)
+            }
+        } else if (mode == "album") {
             val id = seed.albumId ?: return null
             attempt { catalog.album(id) }?.let { album ->
                 val index = album.indexOfFirst { it.id == seed.id }
@@ -52,8 +59,8 @@ internal object ProviderMixCatalog {
         if (pools.all(List<CatalogTrack>::isEmpty)) failure?.let { throw it }
         val byId = pools.asSequence().flatten().distinctBy { it.id }.associateBy { it.id }
         fun native(t: CatalogTrack) = NativeQueueMix.Track(t.id, t.title, t.artistNames.firstOrNull().orEmpty())
-        val limit = if (mode == "album") 35 else 30
-        return NativeQueueMix.order(native(seed), pools.map { it.map(::native) }, true, limit)
+        val limit = if (mode == "artist") 30 else 35
+        return NativeQueueMix.order(native(seed), pools.map { it.map(::native) }, mode != "ai", limit)
             ?.map { byId[it.id] ?: return null }
     }
     fun spotify(account:SpotifyAccount,seed:SpotifyTrack,mode:String):List<SpotifyTrack>?{

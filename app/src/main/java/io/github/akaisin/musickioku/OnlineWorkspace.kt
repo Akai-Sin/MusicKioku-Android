@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +30,9 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     var submitted by remember { mutableStateOf("") }
     var failure by remember { mutableStateOf("") }
     var mixSeed by remember { mutableStateOf<CatalogTrack?>(null) }
+    var showHome by remember { mutableStateOf(page == "Home") }
+    var home by remember { mutableStateOf<CatalogParser.HomePage?>(null) }
+    var homeTokens by remember { mutableStateOf(emptySet<String>()) }
 
     fun open(url: Uri) {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
@@ -37,6 +41,31 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     fun externalSearch(q: String) {
         if (provider == "YouTube") open(Uri.parse("https://music.youtube.com/search").buildUpon().appendQueryParameter("q",q).build())
         else open(Uri.parse("https://open.spotify.com").buildUpon().appendPath("search").appendPath(q).build())
+    }
+    fun loadHome(params: String? = null, token: String? = null) {
+        if (loading || (token != null && (homeTokens.size >= 4 || token in homeTokens))) return
+        showHome = true
+        loading = true
+        failure = ""
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { catalog.home(params, token) }
+                val current = home
+                if (token != null && current != null) {
+                    homeTokens += token
+                    home = current.copy(shelves = current.shelves + result.shelves, continuation = result.continuation)
+                } else {
+                    homeTokens = emptySet()
+                    home = result
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failure = "YouTube Music home is unavailable."
+            } finally {
+                loading = false
+            }
+        }
     }
     Text("$provider $page",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=12.dp))
     if(page != "Home" && page != "Search") {
@@ -48,10 +77,11 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     }
     OutlinedTextField(query,{query=it.take(200)},label={Text("Search songs")},singleLine=true,enabled=!loading,modifier=Modifier.fillMaxWidth())
     if(provider=="YouTube") {
-        Text("Guest catalog search · Query sent to YouTube Music only after tapping Search. Playback opens the official service.",color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Guest catalog · Playback opens YouTube Music.",color=MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             Button(enabled=query.isNotBlank() && !loading,onClick={
                 val q=query.trim()
+                showHome=false
                 loading=true; failure=""; results=emptyList(); searched=false; submitted=q
                 scope.launch {
                     try {
@@ -65,17 +95,45 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
             TextButton(enabled=query.isNotBlank(),onClick={externalSearch(query.trim())}){Text("Open in YouTube")}
         }
         if(loading) LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
-        if(searched) Text("${results.size} results for $submitted",color=MaterialTheme.colorScheme.onSurfaceVariant)
-        if(searched && results.isEmpty()) Text("No songs found.")
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-            items(results,key={it.id}){ track ->
-                Row(Modifier.fillMaxWidth().padding(vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                    Column(Modifier.weight(1f)){
-                        Text(track.title,fontWeight=FontWeight.SemiBold)
-                        Text(listOf(track.artist,track.album).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if (page == "Home" && (!showHome || home == null)) {
+            TextButton(enabled = !loading, onClick = {
+                if (home == null) loadHome() else { showHome = true; failure = "" }
+            }) { Text("Home picks") }
+        }
+        if (showHome) {
+            home?.let { feed ->
+                if (feed.chips.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(feed.chips) { chip ->
+                        FilterChip(selected = chip.selected, enabled = !loading,
+                            onClick = { loadHome(params = chip.params) }, label = { Text(chip.title) })
                     }
-                    TextButton(onClick={open(Uri.parse(track.officialUrl))}){Text("Open")}
-                    TextButton(onClick = { mixSeed = track }) { Text("Mix") }
+                }
+                if (feed.shelves.isEmpty() && !loading) Text("No home picks found.")
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    feed.shelves.forEach { shelf ->
+                        item { Text(shelf.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp)) }
+                        items(shelf.tracks) { track ->
+                            YouTubeCatalogRow(track.title, listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · "),
+                                { open(Uri.parse(track.officialUrl)) }, { mixSeed = track })
+                        }
+                        items(shelf.cards) { card ->
+                            YouTubeCatalogRow(card.title, card.subtitle, { open(Uri.parse(card.url)) },
+                                card.track?.let { track -> { mixSeed = track } })
+                        }
+                    }
+                    val next = feed.continuation
+                    if (next != null && homeTokens.size < 4 && next !in homeTokens) item {
+                        TextButton(enabled = !loading, onClick = { loadHome(token = next) }) { Text("Load more") }
+                    }
+                }
+            }
+        } else {
+            if(searched) Text("${results.size} results for $submitted",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            if(searched && results.isEmpty()) Text("No songs found.")
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                items(results,key={it.id}){ track ->
+                    YouTubeCatalogRow(track.title, listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · "),
+                        { open(Uri.parse(track.officialUrl)) }, { mixSeed = track })
                 }
             }
         }
@@ -91,11 +149,24 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
             canMixArtist = track.artistId != null || !track.artistNames.firstOrNull().isNullOrBlank(),
             canMixSimilar = true,
             canMixAlbum = track.albumId != null,
+            canMixHome = true,
             load = { mode -> ProviderMixCatalog.youtube(catalog, track, mode)?.map {
                 ProviderMixResult(it.title, it.artist, it.officialUrl)
             } },
             onOpen = { open(Uri.parse(it)) },
             onDismiss = { mixSeed = null },
         )
+    }
+}
+
+@Composable
+private fun YouTubeCatalogRow(title: String, subtitle: String, onOpen: () -> Unit, onMix: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontWeight = FontWeight.SemiBold)
+            if (subtitle.isNotBlank()) Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        TextButton(onClick = onOpen) { Text("Open") }
+        if (onMix != null) TextButton(onClick = onMix) { Text("Mix") }
     }
 }

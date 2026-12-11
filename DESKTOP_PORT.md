@@ -164,3 +164,7 @@ CI 48862301938 passed local mix integration. Port the desktop Artist search and 
 ### Phase 4 — guest YouTube web configuration
 
 [Android APK #84](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48886124339) passed Spotify artist and album pools at `2da2905`. The guest YouTube web configuration request now uses the browser user agent from pinned PC `src/webmusic.rs` (blob `8bbc27606600e13fee24c9a34c9d4a9a5d56453e`). YouTube had returned a browser-deprecation placeholder under the Android app user agent. The app user agent remains on metadata API calls. A live JVM run using the Android catalog code returned 20 search results and 50 unique radio results excluding the seed. The flow requires no account cookie. Physical-device validation remains deferred.
+
+### Phase 4 — YouTube guest Home and Smart Mix
+
+[Android APK #85](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48888207151) passed the guest bootstrap fix at `ff64e56`. Home picks use the pinned desktop `FEmusic_home` request, chip selection, carousel shelves and section continuation. Android uses the user's explicit load actions, validates navigation IDs, caps each feed request and continuation count, and opens tracks, playlists, albums and artists in YouTube Music. Smart Mix uses the desktop order of seed radio, Home song shelves and artist search through the Rust mixer. Guest Home and radio use the existing read-only metadata client. Account-specific Home, playlist tracks, and authorized native playback remain open.

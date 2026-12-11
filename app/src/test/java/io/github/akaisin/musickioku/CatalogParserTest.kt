@@ -93,6 +93,42 @@ class CatalogParserTest {
         assertEquals("Artist", result[1].artist)
     }
 
+    @Test fun guestHomeKeepsSongAndPlaylistShelvesAndValidatesNavigation() {
+        fun runsText(value: String) = JSONObject().put("runs", JSONArray(listOf(run(value))))
+        fun shelf(title: String, vararg rows: JSONObject) = JSONObject().put("musicCarouselShelfRenderer", JSONObject()
+            .put("header", JSONObject().put("musicCarouselShelfBasicHeaderRenderer", JSONObject().put("title", runsText(title))))
+            .put("contents", JSONArray(rows.toList())))
+        fun card(id: String): JSONObject {
+            val nav = run("Playlist", "MUSIC_PAGE_TYPE_PLAYLIST").getJSONObject("navigationEndpoint")
+            nav.getJSONObject("browseEndpoint").put("browseId", id)
+            return JSONObject().put("musicTwoRowItemRenderer", JSONObject().put("title", runsText("Playlist"))
+                .put("navigationEndpoint", nav))
+        }
+        fun chip(name: String, params: String) = JSONObject().put("chipCloudChipRenderer", JSONObject()
+            .put("text", runsText(name)).put("navigationEndpoint", JSONObject().put("browseEndpoint", JSONObject().put("params", params))))
+        val sections = sectionList(shelf("Quick picks", row("abcdefghijk")),
+            shelf("Playlists", card("VLRDCLAKexample"), card("https://untrusted")))
+        sections.getJSONObject("sectionListRenderer")
+            .put("continuations", JSONArray(listOf(JSONObject().put("nextContinuationData", JSONObject().put("continuation", "cursor_123")))))
+            .put("header", JSONObject().put("chipCloudRenderer", JSONObject()
+                .put("chips", JSONArray(listOf(chip("Discover", "ggNCexample"), chip("Podcasts", "ggNCSgQIDBAD"))))))
+        val root = JSONObject().put("contents", JSONObject().put("singleColumnBrowseResultsRenderer",
+            JSONObject().put("tabs", browseTabs(sections))))
+        val page = CatalogParser.homePage(root, continuation = false)
+        assertEquals("cursor_123", page.continuation)
+        assertEquals(listOf("Discover"), page.chips.map { it.title })
+        assertEquals(listOf("Quick picks", "Playlists"), page.shelves.map { it.title })
+        assertEquals("abcdefghijk", page.shelves[0].tracks.single().id)
+        assertEquals("https://music.youtube.com/playlist?list=RDCLAKexample", page.shelves[1].cards.single().url)
+
+        val next = JSONObject().put("continuationContents", JSONObject().put("sectionListContinuation", JSONObject()
+            .put("contents", JSONArray(listOf(shelf("More tracks", row("12345678901")))))))
+        val second = CatalogParser.homePage(next, continuation = true)
+        assertTrue(second.chips.isEmpty())
+        assertNull(second.continuation)
+        assertEquals("12345678901", second.shelves.single().tracks.single().id)
+    }
+
     private fun radioRow(id: String, video: Boolean = false, wrap: Boolean = false): JSONObject {
         val track = JSONObject().put("videoId", id)
             .put("title", JSONObject().put("runs", JSONArray(listOf(run("Title $id")))))

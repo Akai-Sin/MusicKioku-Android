@@ -28,6 +28,23 @@ class YouTubeCatalog {
     }
 
     @Synchronized
+    internal fun home(params: String? = null, continuation: String? = null): CatalogParser.HomePage {
+        require(params == null || continuation == null)
+        val body = if (continuation != null) {
+            require(CatalogParser.validBrowseParams(continuation))
+            JSONObject().put("continuation", continuation)
+        } else {
+            JSONObject().put("browseId", "FEmusic_home").apply {
+                if (params != null) {
+                    require(CatalogParser.validBrowseParams(params))
+                    put("params", params)
+                }
+            }
+        }
+        return CatalogParser.homePage(call("browse", body), continuation = continuation != null)
+    }
+
+    @Synchronized
     internal fun artist(artistId: String): CatalogParser.ArtistPool {
         require(CatalogParser.artistBrowseId.matches(artistId))
         return CatalogParser.artistPool(call("browse", JSONObject().put("browseId", artistId)))

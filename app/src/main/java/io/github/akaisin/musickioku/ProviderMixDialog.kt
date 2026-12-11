@@ -19,6 +19,7 @@ internal fun ProviderMixDialog(
     canMixArtist: Boolean,
     canMixSimilar: Boolean = false,
     canMixAlbum: Boolean = false,
+    canMixHome: Boolean = false,
     load: (String) -> List<ProviderMixResult>?,
     onOpen: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -56,6 +57,7 @@ internal fun ProviderMixDialog(
             when {
                 mode == null -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     if (canMixSimilar) item { TextButton(onClick = { choose("similar") }) { Text("Similar tracks") } }
+                    if (canMixHome) item { TextButton(onClick = { choose("ai") }) { Text("Smart mix") } }
                     item { TextButton(enabled = canMixArtist, onClick = { choose("artist") }) { Text("Artist mix") } }
                     if (canMixAlbum) item { TextButton(onClick = { choose("album") }) { Text("Album mix") } }
                     item { Text("Mood", style = MaterialTheme.typography.titleSmall) }

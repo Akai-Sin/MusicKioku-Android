@@ -31,4 +31,21 @@ class SpotifyTest {
         val json=JSONObject("""{"items":[{"track":{"id":"abcdefghijklmnopqrstuv","name":"Song"}},{"track":null},{"track":{"id":"abcdefghijklmnopqrstuv","name":"Song"}},{"track":{"id":"1234567890123456789012","name":"Local","is_local":true}}]}""")
         assertEquals(1,SpotifyParser.saved(json).size)
     }
+    @Test fun retainsLinkedArtistAndAlbumIds() {
+        val root = JSONObject("""{"tracks":{"items":[{"id":"abcdefghijklmnopqrstuv","name":"Song","artists":[{"name":"Artist","id":"1111111111111111111111"},{"name":"Guest","id":"2222222222222222222222"}],"album":{"name":"Record","id":"3333333333333333333333"}}]}}""")
+        val song = SpotifyParser.search(root).single()
+        assertEquals("1111111111111111111111", song.artistId)
+        assertEquals("3333333333333333333333", song.albumId)
+        assertEquals(listOf("Artist", "Guest"), song.artistNames)
+    }
+
+    @Test fun parsesAlbumPageAndDropsUnavailableAndDuplicateTracks() {
+        val pages = JSONObject("""{"items":[{"id":"bad","name":"Broken"},{"id":"3333333333333333333333","name":"Record"}] }""")
+        val album = SpotifyParser.artistAlbums(pages).single()
+        val tracks = JSONObject("""{"items":[{"id":"abcdefghijklmnopqrstuv","name":"First","artists":[{"name":"Artist","id":"1111111111111111111111"}]},{"id":"2222222222222222222222","name":"Unavailable","is_playable":false},{"id":"4444444444444444444444","name":"Third"},{"id":"abcdefghijklmnopqrstuv","name":"Duplicate"}]}""")
+        val result = SpotifyParser.albumTracks(tracks, album)
+        assertEquals(listOf("First", "Third"), result.map { it.title })
+        assertTrue(result.all { it.album == "Record" && it.albumId == album.id })
+        assertEquals("1111111111111111111111", result.first().artistId)
+    }
 }

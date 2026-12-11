@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class SpotifyStatus(val connected: Boolean = false, val pending: Boolean = false, val message: String = "")
+internal class SpotifyRequestException(val statusCode: Int, message: String) : IllegalStateException(message)
 
 class SpotifyAccount(context: Context) {
     private val vault = SpotifyVault(context.applicationContext)
@@ -91,6 +92,32 @@ class SpotifyAccount(context: Context) {
     @Synchronized fun liked(): List<SpotifyTrack> =
         SpotifyParser.saved(api("https://api.spotify.com/v1/me/tracks?limit=20"))
 
+    @Synchronized internal fun latestArtistAlbum(artistId: String, excludedAlbumId: String? = null): SpotifyParser.AlbumRef? {
+        require(SpotifyParser.validId(artistId))
+        val url = "https://api.spotify.com/v1/artists/$artistId/albums?include_groups=album,single&limit=5"
+        return SpotifyParser.artistAlbums(api(url)).firstOrNull { it.id != excludedAlbumId }
+    }
+
+    @Synchronized internal fun albumTracks(album: SpotifyParser.AlbumRef): List<SpotifyTrack> {
+        require(SpotifyParser.validId(album.id))
+        val tracks = LinkedHashMap<String, SpotifyTrack>()
+        val pageSize = 50
+        var offset = 0
+        repeat(4) {
+            val url = "https://api.spotify.com/v1/albums/${album.id}/tracks?limit=$pageSize&offset=$offset"
+            val response = api(url)
+            check(response.optInt("offset", -1) == offset) { "Unexpected Spotify album page offset." }
+            SpotifyParser.albumTracks(response, album).forEach { tracks.putIfAbsent(it.id, it) }
+            val size = response.getJSONArray("items").length()
+            // Reconstruct the next request at Spotify's fixed origin, independent of response URLs.
+            if (tracks.size >= 100 || response.isNull("next") || response.optString("next").isBlank() || size == 0) {
+                return tracks.values.take(100)
+            }
+            offset += size.coerceAtMost(pageSize)
+        }
+        return tracks.values.take(100)
+    }
+
     private fun pending(): JSONObject? = vault.read("pending")?.let { JSONObject(it) }
     private fun session(): JSONObject? = vault.read("session")?.let { JSONObject(it) }
     private fun validPending(p: JSONObject): Boolean =
@@ -146,7 +173,7 @@ class SpotifyAccount(context: Context) {
 
     private fun read(c: HttpsURLConnection): JSONObject {
         val code = c.responseCode
-        if (code !in 200..299) error(when(code) {
+        if (code !in 200..299) throw SpotifyRequestException(code, when(code) {
             401 -> "Spotify authorization expired. Reconnect if needed."
             403 -> "Spotify access denied. Check app tier, account eligibility and permissions."
             429 -> "Spotify rate limit reached. Try later."

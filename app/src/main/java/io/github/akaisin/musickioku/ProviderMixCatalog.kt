@@ -57,12 +57,53 @@ internal object ProviderMixCatalog {
             ?.map { byId[it.id] ?: return null }
     }
     fun spotify(account:SpotifyAccount,seed:SpotifyTrack,mode:String):List<SpotifyTrack>?{
+        if (!ProviderMixPools.validId(MixProvider.SPOTIFY, seed.id) || seed.title.isBlank()) return null
+        if (mode == "artist" || mode == "album") return spotifyBrowseMix(account, seed, mode)
         val found=LinkedHashMap<String,SpotifyTrack>()
         fun convert(t:SpotifyTrack)=ProviderMixTrack(t.id,t.title,t.artistNames,t.album)
         val chosen=collect(MixProvider.SPOTIFY,convert(seed),mode){q->
             account.search(q).map{found.putIfAbsent(it.id,it);convert(it)}
         }?:return null
         return chosen.map{found[it]?:return null}
+    }
+
+    private fun spotifyBrowseMix(account: SpotifyAccount, seed: SpotifyTrack, mode: String): List<SpotifyTrack>? {
+        val pools = mutableListOf<List<SpotifyTrack>>()
+        if (mode == "album") {
+            val id = seed.albumId ?: return null
+            val album = account.albumTracks(SpotifyParser.AlbumRef(id, seed.album))
+            val index = album.indexOfFirst { it.id == seed.id }
+            pools += if (index < 0) album else album.drop(index + 1) + album.take(index)
+        }
+
+        // Spotify Development Mode no longer exposes artist top tracks.
+        // Use the artist's authorized album shelf and the existing search adapter.
+        var artistFailure: Exception? = null
+        seed.artistId?.let { id ->
+            try {
+                account.latestArtistAlbum(id, excludedAlbumId = seed.albumId.takeIf { mode == "album" })
+                    ?.let { pools += account.albumTracks(it) }
+            } catch (failure: Exception) {
+                if (failure is SpotifyRequestException && failure.statusCode in listOf(401, 429)) throw failure
+                artistFailure = failure
+            }
+        }
+        val artist = seed.artistNames.firstOrNull()?.trim().orEmpty()
+        if (mode == "artist" && artist.isNotBlank()) {
+            try {
+                pools += account.search(artist.take(200)).filter { candidate ->
+                    candidate.artistNames.any { it.trim().equals(artist, ignoreCase = true) }
+                }
+            } catch (failure: Exception) {
+                if (artistFailure == null) artistFailure = failure
+            }
+        }
+        if (pools.all(List<SpotifyTrack>::isEmpty)) artistFailure?.let { throw it }
+        val byId = pools.asSequence().flatten().distinctBy { it.id }.associateBy { it.id }
+        fun native(t: SpotifyTrack) = NativeQueueMix.Track(t.id, t.title, t.artistNames.firstOrNull().orEmpty())
+        val limit = if (mode == "album") 35 else 30
+        return NativeQueueMix.order(native(seed), pools.map { it.map(::native) }, true, limit)
+            ?.map { byId[it.id] ?: return null }
     }
     private fun collect(provider:MixProvider,seed:ProviderMixTrack,mode:String,
         radio:(()->List<ProviderMixTrack>)?=null,

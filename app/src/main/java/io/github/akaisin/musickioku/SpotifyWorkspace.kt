@@ -92,7 +92,8 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
     if (status.connected) mixSeed?.let { track ->
         ProviderMixDialog(
             title = track.title,
-            canMixArtist = !track.artistNames.firstOrNull().isNullOrBlank(),
+            canMixArtist = track.artistId != null || !track.artistNames.firstOrNull().isNullOrBlank(),
+            canMixAlbum = track.albumId != null,
             load = { mode -> ProviderMixCatalog.spotify(account, track, mode)?.map {
                 ProviderMixResult(it.title, it.artists, it.url)
             } },

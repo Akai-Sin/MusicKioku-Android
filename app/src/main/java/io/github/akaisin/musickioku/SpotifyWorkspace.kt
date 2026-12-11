@@ -44,7 +44,7 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
     LaunchedEffect(status.connected) { if(!status.connected) { tracks=emptyList(); loaded=false; mixSeed=null } }
     Text("Spotify $page",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=10.dp))
     if (!status.connected) {
-        Text("Use your own registered Spotify app Client ID. Sign-in uses Spotify's official browser page.")
+        Text("Use your own registered Spotify app Client ID. Sign-in uses Spotify's official browser page for read-only library and playlist access.")
         OutlinedTextField(client,{client=it.trim().take(32)},label={Text("Spotify Client ID")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!busy)
         Text("Redirect URI: ${SpotifyPkce.REDIRECT}",style=MaterialTheme.typography.bodySmall)
         Row {
@@ -69,10 +69,12 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
         } else if(page=="Library" || page=="Liked songs") {
             Button(enabled=!busy,onClick={task { tracks=emptyList(); loaded=false; tracks=withContext(Dispatchers.IO){account.liked()};loaded=true }}){Text("Load liked songs")}
             Text("First page only (up to 20).",style=MaterialTheme.typography.bodySmall)
-        } else Text("Online playlists and account editing are not implemented.")
+        } else if(page=="Playlists"){
+            SpotifyPlaylistBrowser(account,onOpen={open(Uri.parse(it))},onMix={mixSeed=it})
+        } else Text("Account editing is not implemented.")
         if(busy) LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
         if(loaded && tracks.isEmpty()) Text("No tracks found.")
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
+        if(page!="Playlists")LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
             items(tracks,key={it.id}){track ->
                 Row(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                     Column(Modifier.weight(1f)){

@@ -43,7 +43,7 @@ class SpotifyAccount(context: Context) {
             .appendQueryParameter("code_challenge_method", "S256")
             .appendQueryParameter("code_challenge", SpotifyPkce.challenge(verifier))
             .appendQueryParameter("state", state)
-            .appendQueryParameter("scope", "user-library-read")
+            .appendQueryParameter("scope", "user-library-read playlist-read-private")
             .build()
     }
 
@@ -91,6 +91,16 @@ class SpotifyAccount(context: Context) {
 
     @Synchronized fun liked(): List<SpotifyTrack> =
         SpotifyParser.saved(api("https://api.spotify.com/v1/me/tracks?limit=20"))
+
+    @Synchronized internal fun playlists(offset:Int):SpotifyParser.Page<SpotifyParser.PlaylistRef>{
+        require(offset in 0..499)
+        return SpotifyParser.playlistPage(api("https://api.spotify.com/v1/me/playlists?limit=50&offset=$offset"),offset)
+    }
+
+    @Synchronized internal fun playlistItems(id:String,offset:Int):SpotifyParser.Page<SpotifyTrack>{
+        require(SpotifyParser.validId(id)&&offset in 0..499)
+        return SpotifyParser.playlistItemsPage(api("https://api.spotify.com/v1/playlists/$id/items?limit=50&offset=$offset"),offset)
+    }
 
     @Synchronized internal fun latestArtistAlbum(artistId: String, excludedAlbumId: String? = null): SpotifyParser.AlbumRef? {
         require(SpotifyParser.validId(artistId))

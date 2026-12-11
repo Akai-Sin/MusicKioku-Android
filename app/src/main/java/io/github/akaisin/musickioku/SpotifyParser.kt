@@ -10,6 +10,36 @@ object SpotifyParser {
     internal fun validId(id: String): Boolean = idPattern.matches(id)
     private val idPattern = Regex("[A-Za-z0-9]{22}")
     internal data class AlbumRef(val id: String, val title: String)
+    internal data class PlaylistRef(val id:String,val title:String,val owner:String){
+        val url:String get()="https://open.spotify.com/playlist/$id"
+    }
+    internal data class Page<T>(val rows:List<T>,val nextOffset:Int?)
+    // Count raw slots, not parsed tracks: null, local or unavailable entries
+    // still occupy a position. Never follow an arbitrary response URL.
+    private fun <T> page(root:JSONObject,offset:Int,parse:(JSONObject)->T?):Page<T>{
+        require(offset in 0..499)
+        check(root.optInt("offset",-1)==offset){"Unexpected Spotify page offset."}
+        val items=root.getJSONArray("items")
+        check(items.length()<=50){"Unexpected Spotify page size."}
+        val end=offset+items.length()
+        val next=end.takeIf{items.length()>0&&it<500&&!root.isNull("next")&&root.optString("next").isNotBlank()}
+        val rows=(0 until minOf(items.length(),500-offset)).mapNotNull{items.optJSONObject(it)?.let(parse)}
+        return Page(rows,next)
+    }
+    internal fun playlistPage(root:JSONObject,offset:Int):Page<PlaylistRef> =
+        page(root,offset){item->
+            val id=item.optString("id")
+            val title=item.optString("name").trim().take(500)
+            if(validId(id)&&title.isNotBlank())PlaylistRef(id,title,
+                item.optJSONObject("owner")?.optString("display_name").orEmpty().take(500))else null
+        }
+    internal fun playlistItemsPage(root:JSONObject,offset:Int):Page<SpotifyTrack> =
+        page(root,offset){entry->
+            val item=entry.optJSONObject("item")?:entry.optJSONObject("track")
+            if(entry.optBoolean("is_local")||item==null||item.optString("type")!="track"||
+                (item.has("is_playable")&&!item.optBoolean("is_playable",true)))null
+            else track(item)
+        }
     private fun objects(a: JSONArray?): List<JSONObject> =
         if(a==null) emptyList() else (0 until minOf(a.length(),100)).mapNotNull { a.optJSONObject(it) }
     fun search(root: JSONObject): List<SpotifyTrack> =

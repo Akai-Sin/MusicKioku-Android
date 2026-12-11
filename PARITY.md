@@ -83,3 +83,5 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 | Spotify discovery subset | OAuth Similar and Smart Mix use search, artist release and optional liked tracks through original Rust mixer (CI pending) | Actual Spotify station, related artists, Home and playlist pools unavailable in current adapter; native playback and refresh still pending |
 
 | Guest playlist browser | Public YouTube Home playlists, ordered metadata and bounded explicit paging; CI pending | Account library, playlist edits, Spotify playlist scopes, authorized playback and real API validation |
+
+| Spotify playlist library | Official read-only OAuth playlist listing and item browsing, bounded paging and duplicate entries; CI pending | Live scope consent, account eligibility, playlist edits and native playback; no bypass for restricted playlists |

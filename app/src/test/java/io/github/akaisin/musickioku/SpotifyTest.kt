@@ -39,6 +39,23 @@ class SpotifyTest {
         assertEquals(listOf("Artist", "Guest"), song.artistNames)
     }
 
+    @Test fun playlistPagesPreserveDuplicateTracksAndAdvanceByRawSlots(){
+        val playlist=SpotifyParser.playlistPage(JSONObject("""{"offset":0,"next":"untrusted","items":[{"id":"1111111111111111111111","name":"My playlist","owner":{"display_name":"Owner"}},{"id":"bad","name":"Invalid"}]}"""),0)
+        assertEquals(2,playlist.nextOffset)
+        assertEquals("https://open.spotify.com/playlist/1111111111111111111111",playlist.rows.single().url)
+        val items=SpotifyParser.playlistItemsPage(JSONObject("""{"offset":2,"next":"untrusted","items":[{"item":{"id":"abcdefghijklmnopqrstuv","name":"Song","type":"track"}},{"item":null},{"track":{"id":"abcdefghijklmnopqrstuv","name":"Song","type":"track"}},{"item":{"id":"2222222222222222222222","name":"Episode","type":"episode"}},{"is_local":true,"item":{"id":"3333333333333333333333","name":"Local","type":"track"}}]}"""),2)
+        assertEquals(7,items.nextOffset)
+        assertEquals(listOf("abcdefghijklmnopqrstuv","abcdefghijklmnopqrstuv"),items.rows.map{it.id})
+        val empty=SpotifyParser.playlistItemsPage(JSONObject("""{"offset":7,"next":null,"items":[]}"""),7)
+        assertNull(empty.nextOffset)
+        assertTrue(empty.rows.isEmpty())
+        val cap=SpotifyParser.playlistPage(JSONObject("""{"offset":499,"next":"more","items":[{"id":"1111111111111111111111","name":"Last"},{"id":"2222222222222222222222","name":"Over cap"}]}"""),499)
+        assertNull(cap.nextOffset);assertEquals(1,cap.rows.size)
+    }
+    @Test(expected=IllegalStateException::class) fun rejectsWrongPlaylistOffset(){
+        SpotifyParser.playlistPage(JSONObject("""{"offset":0,"items":[]}"""),50)
+    }
+
     @Test fun parsesAlbumPageAndDropsUnavailableAndDuplicateTracks() {
         val pages = JSONObject("""{"items":[{"id":"bad","name":"Broken"},{"id":"3333333333333333333333","name":"Record"}] }""")
         val album = SpotifyParser.artistAlbums(pages).single()

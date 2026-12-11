@@ -353,8 +353,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                 }
                                 "Playlists" -> {
                                     if (workspace != "Local") {
-                                        Heading("Playlists")
-                                        Text("Online playlists are not connected yet.", color=Muted)
+                                        key(workspace,page){OnlineWorkspace(workspace,page,spotify)}
                                     } else {
                                         val playlist = playlists.firstOrNull { it.id == playlistId }
                                         if (playlist == null) {

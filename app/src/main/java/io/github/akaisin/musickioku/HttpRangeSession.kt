@@ -8,6 +8,33 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 
+/** Single-use owner for a probe or a running stream. Closing it from a
+ * control thread rejects future resources and cancels the current one.
+ * Resource cleanup never runs while the owner monitor is held.
+ */
+internal class RangeCancellation:AutoCloseable {
+    @Volatile private var stopped=false
+    private var resource:AutoCloseable?=null
+    fun active()=!stopped
+    fun attach(next:AutoCloseable):Boolean {
+        val accepted=synchronized(this){
+            if(stopped||resource!=null)false else {resource=next;true}
+        }
+        if(!accepted)runCatching{next.close()}
+        return accepted
+    }
+    fun detach(expected:AutoCloseable){
+        synchronized(this){if(resource===expected)resource=null}
+    }
+    override fun close(){
+        val previous=synchronized(this){
+            stopped=true
+            resource.also{resource=null}
+        }
+        previous?.let{runCatching{it.close()}}
+    }
+}
+
 /** Worker-only transport for an explicitly supplied, authorized HTTPS file.
  * No provider discovery, redirects, credential injection or playback selection.
  * A strong validator is required so ranges cannot combine different revisions.
@@ -64,9 +91,11 @@ internal class HttpRangeSession private constructor(
     }
     override fun close(){
         if(!closed.compareAndSet(false,true))return
-        NativeRangeTransport.close(handle)
-        pool.shutdownNow()
-        connections.forEach{runCatching{it.disconnect()}}
+        try{NativeRangeTransport.close(handle)}
+        finally{
+            pool.shutdownNow()
+            connections.forEach{runCatching{it.disconnect()}}
+        }
     }
     private class Fatal:IOException("invalid range response")
     companion object{
@@ -105,33 +134,47 @@ internal class HttpRangeSession private constructor(
             }
             return data
         }
-        /** Blocking probe; invoke only on a worker. Null means use existing backend. */
-        fun open(uri:URI,headOnly:Boolean=true):HttpRangeSession?{
-            if(!NativeCore.available||uri.scheme!="https"||uri.host==null||uri.userInfo!=null||uri.fragment!=null)return null
+        /** Blocking probe; invoke only on a worker. Null means use existing backend.
+         * Keep cancellation on the control side until the worker exits. Closing it
+         * wakes native readers and attempts to disconnect pending HTTPS I/O.
+         * Platform DNS/connect cancellation is not guaranteed to be immediate.
+         */
+        fun open(uri:URI,headOnly:Boolean=true,cancellation:RangeCancellation=RangeCancellation()):HttpRangeSession?{
+            if(!cancellation.active()||!NativeCore.available||uri.scheme!="https"||uri.host==null||uri.userInfo!=null||uri.fragment!=null)return null
             var session:HttpRangeSession?=null
             var handle=-1L
             try{
                 val url=uri.toURL()
                 val c=connection(url,0,0,null)
+                val probe=AutoCloseable{c.disconnect()}
+                if(!cancellation.attach(probe))return null
                 val info=try{
+                    if(!cancellation.active())return null
                     val status=c.responseCode
                     val r=HttpRangePolicy.parse(header(c,"Content-Range"))?:return null
                     val tag=HttpRangePolicy.strongTag(header(c,"ETag"))?:return null
                     if(r.start!=0L||r.end!=0L||!HttpRangePolicy.valid(status,header(c,"Content-Range"),
                             header(c,"Content-Encoding"),length(c),tag,r,tag))return null
-                    body(c,1){true}
+                    body(c,1,cancellation::active)
                     r.total to tag
-                }finally{c.disconnect()}
+                }finally{
+                    try{c.disconnect()}finally{cancellation.detach(probe)}
+                }
+                if(!cancellation.active())return null
                 handle=NativeRangeTransport.create(info.first,headOnly)
                 if(handle<=0)return null
                 session=HttpRangeSession(url,info.second,info.first,handle)
+                if(!cancellation.attach(session))return null
                 session.start()
+                if(!cancellation.active()){session.close();return null}
                 return session
             }catch(_:Exception){
-                if(session!=null)session.close() else if(handle>0)NativeRangeTransport.close(handle)
+                if(session!=null){cancellation.detach(session);runCatching{session.close()}}
+                else if(handle>0)runCatching{NativeRangeTransport.close(handle)}
                 return null
             }catch(_:LinkageError){
-                if(session!=null)runCatching{session.close()} else if(handle>0)runCatching{NativeRangeTransport.close(handle)}
+                if(session!=null){cancellation.detach(session);runCatching{session.close()}}
+                else if(handle>0)runCatching{NativeRangeTransport.close(handle)}
                 return null
             }
         }

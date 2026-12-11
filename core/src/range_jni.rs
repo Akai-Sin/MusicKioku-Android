@@ -59,6 +59,24 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_al
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_promote(
     _env:JNIEnv,_obj:JObject,id:jlong)->jboolean{yes(||get(id).is_some_and(|b|b.enable_full_preload()))}
+// Speculative preload readiness is scoped to a live handle. get() clones
+// the Arc and releases the registry mutex before consulting the buffer.
+fn head_ready(id:i64)->bool{get(id).is_some_and(|b|b.head_ready())}
+fn complete(id:i64)->bool{get(id).is_some_and(|b|b.is_complete())}
+fn warm_head(id:i64,wait_ms:i64)->bool{
+    // Bounded wait for the preparation worker only, never the output worker.
+    if !(0..=2000).contains(&wait_ms){return false;}
+    get(id).is_some_and(|b|b.warm_head(std::time::Duration::from_millis(wait_ms as u64)))
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_headReady(
+    _env:JNIEnv,_obj:JObject,id:jlong)->jboolean{yes(||head_ready(id))}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_isComplete(
+    _env:JNIEnv,_obj:JObject,id:jlong)->jboolean{yes(||complete(id))}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_warmHead(
+    _env:JNIEnv,_obj:JObject,id:jlong,wait_ms:jlong)->jboolean{yes(||warm_head(id,wait_ms))}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeRangeTransport_fail(
     _env:JNIEnv,_obj:JObject,id:jlong){
@@ -75,8 +93,30 @@ mod tests{
         let b=create(65536,true).unwrap();
         assert!(create(1,true).is_none());
         let retained=get(a).unwrap();
+        assert!(!head_ready(a));assert!(!complete(a));
+        assert!(!warm_head(a,0));
+        assert!(!warm_head(a,-1));assert!(!warm_head(a,2001));
+        let Work::Fetch(claim)=retained.claim()else{panic!("missing head claim");};
+        assert!(retained.publish(claim,vec![0;65536]));
+        assert!(head_ready(a));assert!(complete(a));assert!(warm_head(a,0));
+        assert!(!head_ready(b));assert!(!complete(b));
+        let other=b;
+        let waiter=std::thread::spawn(move||warm_head(other,2000));
+        close(b);
+        assert!(!waiter.join().unwrap());
         close(a);assert!(get(a).is_none());assert!(!retained.is_alive());
+        assert!(!head_ready(a));assert!(!complete(a));assert!(!warm_head(a,0));
+        // A closed handle must not resolve to a newly created buffer.
+        assert!(!head_ready(b));assert!(!warm_head(b,0));
         let c=create(1,false).unwrap();assert_ne!(a,c);
-        close(b);close(c);assert!(get(b).is_none());
+        let d=create(42,true).unwrap();
+        assert!(create(1,true).is_none());
+        let current=get(d).unwrap();
+        let Work::Fetch(claim)=current.claim()else{panic!("missing short-source claim");};
+        assert!(current.publish(claim,vec![0;42]));
+        assert!(head_ready(d));assert!(complete(d));
+        current.fail("invalid range".into());
+        assert!(!head_ready(d));assert!(!complete(d));assert!(!warm_head(d,0));
+        close(d);close(c);assert!(get(b).is_none());
     }
 }

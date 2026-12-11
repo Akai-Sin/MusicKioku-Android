@@ -18,6 +18,11 @@ internal object NativeMixerTransport {
     external fun read(out:FloatArray):Int
     // Internal next-source API, invoked on the output worker.
     external fun prepareNextLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,fadeMs:Int,automix:Boolean,hold:Boolean,triggerMs:Long):Long
+    // Stage on a preparation worker; adopt on the output worker only.
+    // The caller owns the HTTP cancellation handle throughout.
+    external fun stageNextRangeFlac(handle:Long):Long
+    external fun adoptNextRangeFlac(expected:Long,handle:Long):Long
+    external fun discardNextRangeFlac(handle:Long)
     external fun clearNext(expected:Long):Boolean
     external fun replaceManualLocal(expected:Long,fd:Int,start:Long,len:Long,atMs:Long,playing:Boolean,fadeMs:Int,automix:Boolean,hold:Boolean,forceQuick:Boolean):Long
     external fun generation():Long

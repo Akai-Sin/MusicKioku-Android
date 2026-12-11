@@ -4,7 +4,7 @@ use crate::{desktop_mixer::{DesktopMixer,Normalize},desktop::limiter::LOOKAHEAD_
 use jni::{JNIEnv,objects::{JObject,JFloatArray},sys::{jint,jlong,jboolean,jfloat,JNI_TRUE,JNI_FALSE}};
 use rodio::Source;
 use std::{cell::RefCell,fs::File,io::{self,Read,Seek,SeekFrom},os::{fd::BorrowedFd,unix::fs::FileExt},
-    panic::{catch_unwind,AssertUnwindSafe},sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}},time::Duration};
+    panic::{catch_unwind,AssertUnwindSafe},sync::{Arc,Mutex,OnceLock,atomic::{AtomicBool,AtomicU64,Ordering}},time::Duration};
 
 struct AssetRegion{file:File,start:u64,len:u64,pos:u64,failed:Arc<AtomicBool>}
 impl Read for AssetRegion{
@@ -35,6 +35,47 @@ struct NextSource{
     automix:bool,
     hold:bool,
     trigger_ms:u64,
+}
+// Exactly one speculative decoder may be prepared independently of the
+// output worker. A discarded in-flight reservation remains occupied until
+// opening finishes; closing the corresponding range handle wakes its I/O.
+struct PreparedRange{
+    next:NextSource,
+    duration:Duration,
+}
+struct RangeStage{
+    handle:i64,
+    discarded:bool,
+    ready:Option<PreparedRange>,
+}
+#[derive(Default)]
+struct RangeStageSlot(Option<RangeStage>);
+impl RangeStageSlot{
+    fn reserve(&mut self,handle:i64)->bool{
+        if handle<=0||self.0.is_some(){return false;}
+        self.0=Some(RangeStage{handle,discarded:false,ready:None});true
+    }
+    fn finish(&mut self,handle:i64,prepared:Option<PreparedRange>)->bool{
+        let Some(stage)=self.0.as_mut()else{return false;};
+        if stage.handle!=handle||stage.ready.is_some(){return false;}
+        if stage.discarded||prepared.is_none(){self.0=None;return false;}
+        stage.ready=prepared;true
+    }
+    fn discard(&mut self,handle:i64)->Option<PreparedRange>{
+        let stage=self.0.as_mut()?;
+        if stage.handle!=handle{return None;}
+        if stage.ready.is_some(){return self.0.take()?.ready;}
+        stage.discarded=true;None
+    }
+    fn take(&mut self,handle:i64)->Option<PreparedRange>{
+        let stage=self.0.as_ref()?;
+        if stage.handle!=handle||stage.discarded||stage.ready.is_none(){return None;}
+        self.0.take()?.ready
+    }
+}
+fn range_stage()->&'static Mutex<RangeStageSlot>{
+    static STAGE:OnceLock<Mutex<RangeStageSlot>>=OnceLock::new();
+    STAGE.get_or_init(||Mutex::new(RangeStageSlot::default()))
 }
 struct Session{
     mixer:DesktopMixer,rate:u32,started:bool,eof:bool,had_pcm:bool,
@@ -369,6 +410,60 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_pr
         })
     })).unwrap_or(-1)
 }
+// Open the next FLAC on a preparation worker, not the AudioTrack worker.
+// No registry or staging mutex is held during network-backed decoder I/O.
+// Caller must retain and cancel the speculative HTTP owner independently.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_stageNextRangeFlac(
+    _env:JNIEnv,_obj:JObject,handle:jlong)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        if handle<=0{return -1;}
+        let Some(shared)=crate::range_jni::get(handle)else{return -1;};
+        if !shared.head_ready(){return -1;}
+        if !range_stage().lock().unwrap().reserve(handle){return -1;}
+        // Catch decoder panics locally so a failed open cannot strand a
+        // reservation and permanently block subsequent preparation.
+        let prepared=catch_unwind(AssertUnwindSafe(||{
+            let failed=Arc::new(AtomicBool::new(false));
+            let (decoder,at,duration)=crate::stream_decoder::open_flac(shared.clone(),0,failed.clone())?;
+            Some(PreparedRange{next:NextSource{source:Box::new(decoder),at,failed,
+                fade_ms:0,automix:false,hold:false,trigger_ms:0},duration})
+        })).ok().flatten();
+        let duration=prepared.as_ref().map_or(-1,|p|p.duration.as_millis() as i64);
+        let prepared=prepared.filter(|_|shared.is_alive());
+        if range_stage().lock().unwrap().finish(handle,prepared){duration}else{-1}
+    })).unwrap_or(-1)
+}
+// Non-blocking handoff on the output worker. Validate the current mixer
+// generation before consuming the stage; no decoder open or seek here.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_adoptNextRangeFlac(
+    _env:JNIEnv,_obj:JObject,expected:jlong,handle:jlong)->jlong{
+    catch_unwind(AssertUnwindSafe(||{
+        if expected<=0||handle<=0{return -1;}
+        let Some(shared)=crate::range_jni::get(handle)else{return -1;};
+        if !shared.is_alive(){return -1;}
+        SESSION.with(|slot|{
+            let mut slot=slot.borrow_mut();
+            let Some(s)=slot.as_mut()else{return -1;};
+            if !s.started||s.eof||s.source_ended||s.generation!=expected as u64||s.next.is_some(){return -1;}
+            let Some(prepared)=range_stage().lock().unwrap().take(handle)else{return -1;};
+            if !shared.is_alive(){return -1;}
+            if !s.queue_next(expected as u64,prepared.next){return -1;}
+            prepared.duration.as_millis() as i64
+        })
+    })).unwrap_or(-1)
+}
+// Discard only the named reservation. The caller also closes the HTTP owner
+// when discarding; dropping a staged decoder must not close the active song.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_discardNextRangeFlac(
+    _env:JNIEnv,_obj:JObject,handle:jlong){
+    let _=catch_unwind(AssertUnwindSafe(||{
+        let discarded=range_stage().lock().unwrap().discard(handle);
+        drop(discarded);
+    }));
+}
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeMixerTransport_clearNext(
     _env:JNIEnv,_obj:JObject,expected:jlong)->jboolean{
@@ -530,6 +625,61 @@ mod tests{
     fn next(values:Vec<f32>,fade_ms:u32,trigger_ms:u64)->NextSource{
         NextSource{source:Box::new(source(values)),at:Duration::ZERO,
             failed:Arc::new(AtomicBool::new(false)),fade_ms,automix:false,hold:false,trigger_ms}
+    }
+    fn staged(values:Vec<f32>)->PreparedRange{
+        PreparedRange{next:next(values,0,0),duration:Duration::from_millis(100)}
+    }
+    #[test]fn speculative_range_slot_is_exclusive_and_rejects_stale_handles(){
+        let mut slot=RangeStageSlot::default();
+        assert!(!slot.reserve(0));
+        assert!(slot.reserve(10));
+        assert!(!slot.reserve(11));
+        assert!(slot.take(10).is_none());
+        assert!(!slot.finish(11,Some(staged(vec![0.1;4]))));
+        assert!(slot.finish(10,Some(staged(vec![0.1;4]))));
+        assert!(slot.take(11).is_none());
+        assert!(slot.discard(11).is_none());
+        let prepared=slot.take(10).unwrap();
+        assert_eq!(prepared.duration,Duration::from_millis(100));
+        assert!(slot.take(10).is_none());
+        assert!(slot.reserve(11));
+        assert!(!slot.finish(11,None));
+        assert!(slot.reserve(12));
+        assert!(slot.finish(12,Some(staged(vec![0.1;4]))));
+        assert!(slot.discard(12).is_some());
+        assert!(slot.reserve(13));
+    }
+    #[test]fn speculative_discard_during_open_rejects_late_completion(){
+        let mut slot=RangeStageSlot::default();
+        assert!(slot.reserve(20));
+        assert!(slot.discard(20).is_none());
+        assert!(!slot.reserve(21));
+        assert!(!slot.finish(20,Some(staged(vec![0.2;4]))));
+        assert!(slot.reserve(21));
+        assert!(!slot.finish(20,Some(staged(vec![0.2;4]))));
+        assert!(slot.finish(21,Some(staged(vec![0.3;4]))));
+        assert!(slot.take(21).is_some());
+    }
+    #[test]fn staged_next_source_can_enter_existing_mixer_generation(){
+        let mut s=Session::new(48000).unwrap();
+        let a=vec![0.25,-0.25,0.125,-0.125];
+        let b=vec![-0.5,0.5,-0.375,0.375];
+        assert!(s.start(source(a.clone()),Duration::ZERO));
+        let mut slot=RangeStageSlot::default();
+        assert!(slot.reserve(30));
+        assert!(slot.finish(30,Some(staged(b.clone()))));
+        let prepared=slot.take(30).unwrap();
+        assert!(s.queue_next(1,prepared.next));
+        let mut out=[0.0;32];let mut all=Vec::new();
+        for _ in 0..20{
+            let n=s.read(&mut out).unwrap();
+            if n==0{break;}
+            all.extend_from_slice(&out[..n]);
+        }
+        assert_eq!(s.generation,2);
+        assert_eq!(all.len(),192+a.len()+b.len());
+        assert_eq!(&all[192..192+a.len()],a.as_slice());
+        assert_eq!(&all[192+a.len()..],b.as_slice());
     }
     #[test]fn gapless_retains_dsp_and_single_limiter_delay(){
         let mut s=Session::new(48000).unwrap();

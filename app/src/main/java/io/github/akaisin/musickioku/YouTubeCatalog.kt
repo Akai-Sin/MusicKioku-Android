@@ -8,6 +8,12 @@ import javax.net.ssl.HttpsURLConnection
 
 /** Guest catalog and radio metadata over the existing YouTube Music client. */
 class YouTubeCatalog {
+    private companion object {
+        // Guest configuration comes from the web player, which needs the pinned PC browser profile.
+        const val WEB_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+        const val APP_USER_AGENT = "MusicKioku-Android/0.4 (https://github.com/Akai-Sin/MusicKioku-Android)"
+    }
+
     private data class Config(val version: String, val visitor: String, val expiresAt: Long)
     private var config: Config? = null
     private val origin = "https://music.youtube.com"
@@ -82,7 +88,7 @@ class YouTubeCatalog {
     }
 
     private fun getConfig(): Config {
-        val c = open(origin + "/")
+        val c = open(origin + "/", WEB_USER_AGENT)
         val html = try { read(c, 4_194_304) } finally { c.disconnect() }
         fun field(name: String): String = Regex("\"$name\"\\s*:\\s*\"([^\"\\\\]{1,512})\"")
             .find(html)?.groupValues?.get(1).orEmpty()
@@ -92,11 +98,11 @@ class YouTubeCatalog {
         return Config(version, visitor, android.os.SystemClock.elapsedRealtime() + 3_600_000L).also { config = it }
     }
 
-    private fun open(url: String): HttpsURLConnection = (URL(url).openConnection() as HttpsURLConnection).apply {
+    private fun open(url: String, userAgent: String = APP_USER_AGENT): HttpsURLConnection = (URL(url).openConnection() as HttpsURLConnection).apply {
         connectTimeout = 8000
         readTimeout = 10000
         instanceFollowRedirects = false
-        setRequestProperty("User-Agent", "MusicKioku-Android/0.4 (https://github.com/Akai-Sin/MusicKioku-Android)")
+        setRequestProperty("User-Agent", userAgent)
         setRequestProperty("Accept-Language", Locale.getDefault().toLanguageTag())
     }
 

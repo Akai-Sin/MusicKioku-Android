@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +38,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,6 +106,9 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
     var urlFormat by remember { mutableStateOf<DirectAudioSource.Format?>(null) }
     fun closeUrlDialog(){url="";urlTitle="";urlFormat=null;addUrl=false}
     var error by remember { mutableStateOf("") }
+    var exportSource by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportRunning by remember { mutableStateOf(false) }
+    var exportStatus by remember { mutableStateOf("") }
     var activeId by remember { mutableStateOf("") }
     var title by remember { mutableStateOf("") }
     var artist by remember { mutableStateOf("") }
@@ -139,6 +145,37 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
     fun play(songs: List<Song>, index: Int) {
         if (songs.isEmpty() || index !in songs.indices) return
         player?.apply { setMediaItems(songs.map { it.item() }, index, 0L); prepare(); play() }
+    }
+    val flacDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DirectAudioSource.FLAC)) { destination ->
+        val source = exportSource
+        exportSource = null
+        if (destination != null && source != null) {
+            exportRunning = true
+            exportStatus = "Saving FLAC…"
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            LosslessExport.download(java.net.URI(source), {
+                                context.contentResolver.openOutputStream(destination, "wt")
+                                    ?: throw java.io.IOException("Could not open the selected file.")
+                            }, { ensureActive() })
+                        } catch (failure: Exception) {
+                            runCatching { DocumentsContract.deleteDocument(context.contentResolver, destination) }
+                            throw failure
+                        }
+                    }
+                    exportStatus = "FLAC saved."
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (_: Exception) {
+                    exportStatus = ""
+                    error = "FLAC export failed. Check the source and available storage."
+                } finally {
+                    exportRunning = false
+                }
+            }
+        }
     }
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         scope.launch {
@@ -403,6 +440,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                         OutlinedTextField(search,{search=it},placeholder={Text("Search songs, artists, albums")},singleLine=true,modifier=Modifier.fillMaxWidth())
                                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){ TextButton(onClick={audioPicker.launch(arrayOf("audio/*"))}){Text("+ Import audio")};TextButton(onClick={addUrl=true}){Text("+ HTTPS audio")}}
                                         TextButton(onClick={playlistId=null;page="Playlists"}) { Text("Playlists") }
+                                        if (exportStatus.isNotEmpty()) Text(exportStatus, color=Muted)
                                         if(filtered.isEmpty()) Text("No songs. Import audio to begin.",color=Muted)
                                         LazyColumn {
                                             itemsIndexed(filtered, key={_,s->s.uri}) { i,s ->
@@ -417,6 +455,14 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                                                 DropdownMenuItem(text={Text("Play next")},enabled=player!=null,onClick={expanded=false;enqueue(s,true)})
                                                                 DropdownMenuItem(text={Text("Add to queue")},enabled=player!=null,onClick={expanded=false;enqueue(s,false)})
                                                                 DropdownMenuItem(text={Text("Add to playlist")},onClick={expanded=false;addTrack=s})
+                                                                if (DirectAudioSource.mime(s.uri, s.mimeType) == DirectAudioSource.FLAC) {
+                                                                    DropdownMenuItem(text={Text("Save FLAC copy")},enabled=!exportRunning && exportSource == null,onClick={
+                                                                        expanded=false
+                                                                        exportSource=s.uri
+                                                                        val title=s.title.map { if (it.isLetterOrDigit() || it in " -_.") it else '_' }.joinToString("").trim().take(80)
+                                                                        flacDestination.launch(title.ifBlank { "MusicKioku" } + ".flac")
+                                                                    })
+                                                                }
                                                             }
                                                         }
                                                     })

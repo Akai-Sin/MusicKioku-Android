@@ -22,6 +22,10 @@ The desktop behavior, defaults, algorithms, settings and visual identity are the
 6. Compare each module with desktop test fixtures, real-device playback and screen review. No official release before acceptance.
 
 ## Current state
+
+### Direct FLAC export
+
+The desktop `src/backend.rs` at `b5ed57c3ec39a1772886c4705c46daccf5cfff2d` prefers raw FLAC during lossless download and checks the `fLaC` marker. Android can save an explicitly selected authorized direct FLAC library item to an Android document. Export streams the unchanged bytes with a 2 GiB cap, validates the mandatory STREAMINFO header before opening the output and checks the transfer length when available. The platform document picker provides the destination. Provider and extension resolution, segmented fallback, tag and lyric writing, and persistent download management remain open.
 Phase 1 CI passed on independent main (48494311188). Phase 2 underway: exact desktop Tempo, Mix, Model and Locale sources imported and pinned; desktop BPM estimator now used in the local tail decoder adapter. The Android-only beat-phase offset and heuristic recent fade estimator are removed. Phase 2 CI 48500011841 passed (71 Rust tests and verified APK). Tempo Source is compiled but not yet the live playback engine. Android local cue probes now use Rodio and the extracted desktop tail/intro algorithms; CI pending. The old live PCM approximation and custom intro detector are retired. Shared mixer and tail-silence trimming remain outstanding. Five exact upstream DSP files verified by Git blob IDs; original pitch and AutoMix math extracted unchanged. JNI uses original EQ/reverb/stereo/limiter order. Original 24-band Spectrum is connected to the primary PCM16 path and visible on demand in Now Playing (CI pending). PCM16 stereo adapter and independently buffered crossfade remain limitations. Existing Android-only diagnostics/buffer/preload and approximate online workspaces are transitional, not the specification. No PC files changed.
 
 ## Android dependency compatibility

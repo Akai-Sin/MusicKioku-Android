@@ -87,5 +87,8 @@ java -jar "$work/raw-lifecycle.jar"
 kotlinc "$src/HttpRangePolicy.kt" scripts/HttpRangePolicyTest.kt -include-runtime -d "$work/http-range.jar"
 java -jar "$work/http-range.jar"
 
+kotlinc "$src/LosslessExport.kt" scripts/LosslessExportTest.kt -include-runtime -d "$work/lossless-export.jar"
+java -jar "$work/lossless-export.jar"
+
 kotlinc "$src/NativeCore.kt" "$src/NativeRangeTransport.kt" "$src/HttpRangePolicy.kt" "$src/HttpRangeSession.kt" scripts/RangeCancellationTest.kt -include-runtime -d "$work/range-cancellation.jar"
 java -jar "$work/range-cancellation.jar"

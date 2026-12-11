@@ -22,11 +22,28 @@ class YouTubeCatalog {
     }
 
     @Synchronized
-    internal fun radio(seedId: String): List<CatalogTrack> {
+    internal fun artist(artistId: String): CatalogParser.ArtistPool {
+        require(CatalogParser.artistBrowseId.matches(artistId))
+        return CatalogParser.artistPool(call("browse", JSONObject().put("browseId", artistId)))
+    }
+
+    @Synchronized
+    internal fun album(albumId: String): List<CatalogTrack> {
+        require(CatalogParser.albumBrowseId.matches(albumId))
+        return CatalogParser.albumPool(call("browse", JSONObject().put("browseId", albumId)), albumId)
+    }
+
+    @Synchronized
+    internal fun radio(seedId: String, artistMixId: String? = null): List<CatalogTrack> {
         require(ProviderMixPools.validId(MixProvider.YOUTUBE, seedId))
         fun body() = JSONObject().put("enablePersistentPlaylistPanel", true).put("isAudioOnly", true)
-        val first = body().put("playlistId", "RDAMVM$seedId").put("params", "wAEB8gECeAE%3D")
-            .put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        val first = if (artistMixId == null) {
+            body().put("playlistId", "RDAMVM$seedId").put("params", "wAEB8gECeAE%3D")
+                .put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        } else {
+            require(CatalogParser.artistRadioId.matches(artistMixId))
+            body().put("playlistId", artistMixId).put("params", "wAEB")
+        }
         var page = CatalogParser.radioPage(call("next", first), continuation = false)
         val items = page.items.toMutableList()
         val seen = HashSet<String>()

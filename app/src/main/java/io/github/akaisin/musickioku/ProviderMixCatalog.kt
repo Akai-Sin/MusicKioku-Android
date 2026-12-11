@@ -8,6 +8,7 @@ internal object ProviderMixCatalog {
     fun youtube(catalog:YouTubeCatalog,seed:CatalogTrack,mode:String):List<CatalogTrack>?{
         if (!ProviderMixPools.validId(MixProvider.YOUTUBE, seed.id) || seed.title.isBlank()) return null
         if (mode == "similar") return catalog.radio(seed.id)
+        if (mode == "artist" || mode == "album") return youtubeBrowseMix(catalog, seed, mode)
         val found=LinkedHashMap<String,CatalogTrack>()
         fun convert(t:CatalogTrack)=ProviderMixTrack(t.id,t.title,t.artistNames,t.album)
         val extra: (() -> List<ProviderMixTrack>)? = if (mode.startsWith("mood:") || mode.startsWith("genre:")) {
@@ -17,6 +18,43 @@ internal object ProviderMixCatalog {
             catalog.search(q).map{found.putIfAbsent(it.id,it);convert(it)}
         }?:return null
         return chosen.map{found[it]?:return null}
+    }
+
+    private fun youtubeBrowseMix(catalog: YouTubeCatalog, seed: CatalogTrack, mode: String): List<CatalogTrack>? {
+        val pools = mutableListOf<List<CatalogTrack>>()
+        var failure: Exception? = null
+        fun <T> attempt(load: () -> T): T? = try {
+            load()
+        } catch (error: Exception) {
+            if (failure == null) failure = error
+            null
+        }
+
+        if (mode == "album") {
+            val id = seed.albumId ?: return null
+            attempt { catalog.album(id) }?.let { album ->
+                val index = album.indexOfFirst { it.id == seed.id }
+                pools += if (index < 0) album else album.drop(index + 1) + album.take(index)
+            }
+            attempt { catalog.radio(seed.id) }?.let(pools::add)
+        } else {
+            seed.artistId?.let { id -> attempt { catalog.artist(id) } }?.let { page ->
+                page.radioId?.let { radio -> attempt { catalog.radio(seed.id, radio) } }?.let(pools::add)
+                pools += page.tracks
+            }
+            val artist = seed.artistNames.firstOrNull()?.trim().orEmpty()
+            if (artist.isNotBlank()) attempt { catalog.search(artist.take(200)).filter { candidate ->
+                candidate.artistNames.any { it.trim().equals(artist, ignoreCase = true) }
+            } }?.let(pools::add)
+            if (pools.isEmpty()) attempt { catalog.radio(seed.id) }?.let(pools::add)
+        }
+
+        if (pools.all(List<CatalogTrack>::isEmpty)) failure?.let { throw it }
+        val byId = pools.asSequence().flatten().distinctBy { it.id }.associateBy { it.id }
+        fun native(t: CatalogTrack) = NativeQueueMix.Track(t.id, t.title, t.artistNames.firstOrNull().orEmpty())
+        val limit = if (mode == "album") 35 else 30
+        return NativeQueueMix.order(native(seed), pools.map { it.map(::native) }, true, limit)
+            ?.map { byId[it.id] ?: return null }
     }
     fun spotify(account:SpotifyAccount,seed:SpotifyTrack,mode:String):List<SpotifyTrack>?{
         val found=LinkedHashMap<String,SpotifyTrack>()

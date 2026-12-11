@@ -88,8 +88,9 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     mixSeed?.let { track ->
         ProviderMixDialog(
             title = track.title,
-            canMixArtist = !track.artistNames.firstOrNull().isNullOrBlank(),
+            canMixArtist = track.artistId != null || !track.artistNames.firstOrNull().isNullOrBlank(),
             canMixSimilar = true,
+            canMixAlbum = track.albumId != null,
             load = { mode -> ProviderMixCatalog.youtube(catalog, track, mode)?.map {
                 ProviderMixResult(it.title, it.artist, it.officialUrl)
             } },

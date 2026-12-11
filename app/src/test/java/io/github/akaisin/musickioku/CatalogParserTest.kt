@@ -33,6 +33,66 @@ class CatalogParserTest {
     @Test fun emptyShelf() { assertTrue(CatalogParser.parse(root()).isEmpty()) }
     @Test(expected=IllegalStateException::class) fun rejectsUnexpectedResponse() { CatalogParser.parse(JSONObject()) }
 
+    @Test fun preservesValidatedArtistAndAlbumIds() {
+        val artist = "UClYV6hHlupm_S_ObS1W-DYw"
+        val album = "MPREb_91LK9pVGLhy"
+        fun linked(name: String, kind: String, id: String): JSONObject = run(name, kind).apply {
+            getJSONObject("navigationEndpoint").getJSONObject("browseEndpoint").put("browseId", id)
+        }
+        val valid = row("abcdefghijk").getJSONObject("musicResponsiveListItemRenderer")
+        val columns = valid.getJSONArray("flexColumns")
+        columns.put(1, col(linked("Artist", "MUSIC_PAGE_TYPE_ARTIST", artist)))
+        columns.put(col(linked("Album", "MUSIC_PAGE_TYPE_ALBUM", album)))
+        val result = CatalogParser.parse(root(JSONObject().put("musicResponsiveListItemRenderer", valid))).single()
+        assertEquals(artist, result.artistId)
+        assertEquals(album, result.albumId)
+        columns.put(1, col(linked("Artist", "MUSIC_PAGE_TYPE_ARTIST", "http://untrusted")))
+        assertNull(CatalogParser.parse(root(JSONObject().put("musicResponsiveListItemRenderer", valid))).single().artistId)
+    }
+
+    private fun sectionList(vararg sections: JSONObject) = JSONObject().put("sectionListRenderer",
+        JSONObject().put("contents", JSONArray(sections.toList())))
+
+    private fun browseTabs(content: JSONObject) = JSONArray(listOf(JSONObject()
+        .put("tabRenderer", JSONObject().put("content", content))))
+
+    @Test fun guestArtistReadsTopShelfAndStation() {
+        val station = JSONObject().put("watchEndpoint", JSONObject().put("playlistId", "RDEMexample"))
+        val header = JSONObject().put("startRadioButton", JSONObject().put("buttonRenderer",
+            JSONObject().put("navigationEndpoint", station)))
+        val shelf = JSONObject().put("musicShelfRenderer", JSONObject().put("contents",
+            JSONArray(listOf(row("abcdefghijk"), row("abcdefghijk"), row("12345678901")))))
+        val tabs = browseTabs(sectionList(JSONObject(), shelf))
+        val root = JSONObject().put("header", JSONObject().put("musicImmersiveHeaderRenderer", header))
+            .put("contents", JSONObject().put("singleColumnBrowseResultsRenderer", JSONObject().put("tabs", tabs)))
+        val result = CatalogParser.artistPool(root)
+        assertEquals("RDEMexample", result.radioId)
+        assertEquals(listOf("abcdefghijk", "12345678901"), result.tracks.map { it.id })
+    }
+
+    @Test fun guestAlbumPreservesShelfOrderAndFillsMissingHeaderMetadata() {
+        val artist = "UClYV6hHlupm_S_ObS1W-DYw"
+        val artistRun = JSONObject().put("text", "Header artist").put("navigationEndpoint",
+            JSONObject().put("browseEndpoint", JSONObject().put("browseId", artist)))
+        val header = JSONObject().put("title", JSONObject().put("runs", JSONArray(listOf(run("Record")))))
+            .put("straplineTextOne", JSONObject().put("runs", JSONArray(listOf(artistRun))))
+        val first = row("abcdefghijk").apply {
+            getJSONObject("musicResponsiveListItemRenderer").put("flexColumns", JSONArray(listOf(col(run("First")))))
+        }
+        val shelf = JSONObject().put("musicShelfRenderer", JSONObject().put("contents",
+            JSONArray(listOf(first, row("12345678901")))))
+        val page = JSONObject().put("tabs", browseTabs(sectionList(JSONObject().put("musicResponsiveHeaderRenderer", header))))
+            .put("secondaryContents", sectionList(shelf))
+        val root = JSONObject().put("contents", JSONObject().put("twoColumnBrowseResultsRenderer", page))
+        val result = CatalogParser.albumPool(root, "MPREb_album")
+        assertEquals(listOf("abcdefghijk", "12345678901"), result.map { it.id })
+        assertEquals("Record", result[0].album)
+        assertEquals("MPREb_album", result[0].albumId)
+        assertEquals(listOf("Header artist"), result[0].artistNames)
+        assertEquals(artist, result[0].artistId)
+        assertEquals("Artist", result[1].artist)
+    }
+
     private fun radioRow(id: String, video: Boolean = false, wrap: Boolean = false): JSONObject {
         val track = JSONObject().put("videoId", id)
             .put("title", JSONObject().put("runs", JSONArray(listOf(run("Title $id")))))

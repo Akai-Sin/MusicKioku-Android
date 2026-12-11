@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import java.net.URI
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -23,13 +24,29 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.*
 
-/** MediaSession-facing bridge for the local Rust transport.
+/** MediaSession-facing bridge for local and explicitly selected direct FLAC Rust transport.
  * Construct on main and release before another player owns output.
  * Selected by PlaybackService for conservatively preflighted, paused local queues.
  * The service owns exclusive output handoff and fallback.
  */
 @UnstableApi
-internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int?=null):SimpleBasePlayer(Looper.getMainLooper()) {
+internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int?=null,
+    internal val rangeMode:Boolean=false):SimpleBasePlayer(Looper.getMainLooper()) {
+    init{require(!rangeMode||rawDeviceId==null)}
+    companion object{
+        /** Only explicitly identified native FLAC resources, not arbitrary
+         * HTTPS media, manifest URLs, or a provider URL inferred by extension.
+         */
+        fun rangeCandidate(item:MediaItem):Boolean{
+            val config=item.localConfiguration?:return false
+            if(config.mimeType !in setOf("audio/flac","audio/x-flac")||
+                config.drmConfiguration!=null||config.adsConfiguration!=null||
+                config.subtitleConfigurations.isNotEmpty())return false
+            if(item.clippingConfiguration!=MediaItem.ClippingConfiguration.UNSET)return false
+            val url=runCatching{URI(config.uri.toString())}.getOrNull()?:return false
+            return url.scheme=="https"&&url.host!=null&&url.userInfo==null&&url.fragment==null
+        }
+    }
     private val app=context.applicationContext
     private val handler=Handler(Looper.getMainLooper())
     private val engine=DesktopPlaybackController(app,rawDeviceId)
@@ -37,7 +54,8 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
     internal fun queueTransfer()=queue.transfer()
     /** Service-only import before the new player acquires audio focus. */
     internal fun adoptQueue(snapshot:QueueTransfer<MediaItem>,positionMs:Long):Boolean{
-        if(disposed||prepared||active!=null||wantPlay||!queue.adopt(snapshot))return false
+        if(disposed||prepared||active!=null||wantPlay||
+            (rangeMode&&!snapshot.items.all(::rangeCandidate))||!queue.adopt(snapshot))return false
         pos=positionMs.coerceAtLeast(0);duration=0;error=null;status=Player.STATE_IDLE
         invalidateState();return true
     }
@@ -71,7 +89,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
      * before handing output ownership to another player. Main looper only. */
     internal fun freezeForHandoff(){
         if(frozen)return
-        captureRawPosition()
+        captureRestartPosition()
         frozen=true;wantPlay=false;prepared=false
         active=null;clearCue();engine.offerNext(null);engine.close();status=Player.STATE_IDLE
         dropFocus();invalidateState()
@@ -137,7 +155,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
                             PcmOutputPump.Result.STALLED->OutputRecovery.Cause.STALLED
                             else->OutputRecovery.Cause.OTHER
                         }
-                        if(rawDeviceId==null&&engine.rejectedSelection(s.id)==null&&s.state==PlaybackCommands.State.ERROR&&
+                        if(!rangeMode&&rawDeviceId==null&&engine.rejectedSelection(s.id)==null&&s.state==PlaybackCommands.State.ERROR&&
                             recovery.tryRetry(s.trackUid,pos,duration,cause)){
                             // The previous worker call already returned and released
                             // its sink. Reprepare at the last heard position, paused.
@@ -186,6 +204,14 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
     }
     private fun pauseFor(why:Int){
         wantPlay=false;reason=why
+        if(rangeMode){
+            // Network reads may block the output worker. Cancel the session
+            // instead of waiting for the local pause ramp; resume reopens
+            // at the latest reported heard position with a new request ID.
+            captureRestartPosition();stopSource();dropFocus()
+            if(prepared){status=Player.STATE_READY;error=null}
+            return
+        }
         val immediate=rawDeviceId!=null||why!=Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
         engine.offerNext(null);clearCue()
         val accepted=engine.pause(immediate)
@@ -212,7 +238,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
         cueKey=null;cueJob?.cancel();cueJob=null;cueAnalysis=null
     }
     private fun refreshNext(){
-        if(frozen||rawDeviceId!=null)return
+        if(frozen||rawDeviceId!=null||rangeMode)return
         val id=active
         val candidate=queue.peekNext(repeat)
         val uri=candidate?.item?.localConfiguration?.uri
@@ -245,36 +271,41 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
     private fun stopSource(){
         active=null;clearCue();engine.offerNext(null);engine.stop()
     }
-    private fun captureRawPosition(){
-        if(rawDeviceId==null)return
+    private fun captureRestartPosition(){
+        if(rawDeviceId==null&&!rangeMode)return
         val s=engine.state
         if(active==s.id&&queue.current?.uid==s.trackUid){
             pos=s.positionMs;duration=s.durationMs
         }
     }
     private fun fail(message:String){
-        captureRawPosition()
+        captureRestartPosition()
         stopSource();wantPlay=false;prepared=false;status=Player.STATE_IDLE
         error=PlaybackException(message,null,PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
         dropFocus()
     }
     private fun startSelected(){
         if(frozen)return
-        val uri=queue.current?.item?.localConfiguration?.uri
-        if(uri==null||!SourceCompatibility.localCandidate(uri.scheme,uri.authority)||!NativeCore.available){
-            fail("Unsupported local Rust source");return
+        val item=queue.current?.item
+        val uri=item?.localConfiguration?.uri
+        if(uri==null||!NativeCore.available||
+            (rangeMode&& !rangeCandidate(item))||
+            (!rangeMode&&!SourceCompatibility.localCandidate(uri.scheme,uri.authority))){
+            fail("Unsupported Rust source");return
         }
         val uid=queue.current?.uid?:return
         // Raw leases are opened only after explicit Play acquires focus.
         // A paused seek or prepare merely records the requested position.
-        if(rawDeviceId!=null&&!wantPlay){
+        if((rawDeviceId!=null||rangeMode)&&!wantPlay){
             prepared=true;status=Player.STATE_READY;error=null;return
         }
         if(rawDeviceId!=null&&(level!=1f||!RawServicePolicy.sameSelection(rawDeviceId,UsbMixerStatus.request.value))){
             fail("Raw output selection or volume changed; Hi-Res fallback required");return
         }
-        if(rawDeviceId!=null&&duration>0)pos=pos.coerceIn(0L,duration-1)
-        if(!engine.play(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)){
+        if((rawDeviceId!=null||rangeMode)&&duration>0)pos=pos.coerceIn(0L,duration-1)
+        val started=if(rangeMode)engine.playRange(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)
+            else engine.play(uri,48000,pos,initiallyPaused=!wantPlay,trackUid=uid)
+        if(!started){
             fail("Rust controller unavailable");return
         }
         active=engine.state.id;heardGeneration=1L;status=Player.STATE_BUFFERING;prepared=true;error=null
@@ -365,7 +396,7 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
         val selectedUri=selected.item.localConfiguration?.uri
         // Explicit cross-track selection is committed by the output worker.
         // Do not change queue metadata before the decoder has opened.
-        if(rawDeviceId==null&&old!=null&&old!=selected.uid&&selectedUri!=null&&active!=null){
+        if(!rangeMode&&rawDeviceId==null&&old!=null&&old!=selected.uid&&selectedUri!=null&&active!=null){
             val config=fadeSettings.load()
             val analysis=cueAnalysis
             val base=if(config.automix)analysis?.fadeMs?:if(config.enabled)config.durationMs.toInt()else 6000
@@ -380,7 +411,12 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
         if(old!=queue.current?.uid)duration=0
         val target=positionMs.coerceAtLeast(0).let{if(duration>0)it.coerceAtMost((duration-1).coerceAtLeast(0))else it}
         val uri=queue.current?.item?.localConfiguration?.uri
-        if(old!=null&&old==queue.current?.uid&&uri!=null&&active!=null&&engine.seekLocal(uri,old,target)){
+        if(rangeMode&&old!=null&&old==queue.current?.uid&&active!=null&&engine.seekRange(old,target)){
+            // New request ID and clock; no old-stream report can overwrite it.
+            active=engine.state.id;heardGeneration=1L;pos=target
+            status=Player.STATE_BUFFERING;error=null;return done()
+        }
+        if(!rangeMode&&old!=null&&old==queue.current?.uid&&uri!=null&&active!=null&&engine.seekLocal(uri,old,target)){
             // Keep old position until the worker acknowledges the replacement.
             clearCue();engine.offerNext(null)
             return done()

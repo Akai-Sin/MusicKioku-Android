@@ -141,3 +141,6 @@ CI 48858208147 passed for authorized direct FLAC export. The next step connects 
 
 ### Phase 4 — local queue mix integration
 CI 48860289135 passed the native queue mix bridge. Artist and Album use existing local metadata pools and original desktop Rust ordering with the PC 30/35 limits. Shuffle Library retains the existing whole-library shuffle. Worker results are revalidated against the current controller, library, timeline and revision before replacing only Up Next; when shuffle is enabled the user must disable it first to avoid stale native timeline indices. No provider recommendation discovery yet; CI pending and no device validation. No PC writes.
+
+### Phase 4 — provider search pool subset
+CI 48862301938 passed local mix integration. Port the desktop Artist search and Mood/Genre search queries to the existing guest YTM catalog and Spotify OAuth track search; preserve structured artist names, provider IDs and pool order, pass candidates through original Rust mix. No radio, artist-page, album, home or playlist pools yet; no native audio authorization or provider UI activation. Unsupported modes fail closed and network errors propagate without additional retries. Offline policy tests added; CI pending. No PC writes.

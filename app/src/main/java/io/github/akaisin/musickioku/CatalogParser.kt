@@ -3,7 +3,7 @@ package io.github.akaisin.musickioku
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class CatalogTrack(val id: String, val title: String, val artist: String, val album: String) {
+data class CatalogTrack(val id: String, val title: String, val artist: String, val album: String, val artistNames:List<String> = emptyList()) {
     val officialUrl: String get() = "https://music.youtube.com/watch?v=$id"
 }
 
@@ -44,6 +44,6 @@ object CatalogParser {
             .map { it.optString("text").trim() }.filter { it.isNotBlank() }.distinct()
         // Without a structured artist endpoint, show no invented artist.
         val album = metadata.firstOrNull { pageType(it) == "MUSIC_PAGE_TYPE_ALBUM" }?.optString("text").orEmpty()
-        return CatalogTrack(id, title, artists.joinToString(", ").take(500), album.take(500))
+        return CatalogTrack(id, title, artists.joinToString(", ").take(500), album.take(500), artists.map{it.take(500)})
     }
 }

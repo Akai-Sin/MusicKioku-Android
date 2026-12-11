@@ -92,3 +92,7 @@ java -jar "$work/lossless-export.jar"
 
 kotlinc "$src/NativeCore.kt" "$src/NativeRangeTransport.kt" "$src/HttpRangePolicy.kt" "$src/HttpRangeSession.kt" scripts/RangeCancellationTest.kt -include-runtime -d "$work/range-cancellation.jar"
 java -jar "$work/range-cancellation.jar"
+
+# Metadata-only provider mix pool policy; no network/account required.
+kotlinc "$src/ProviderMixPools.kt" scripts/ProviderMixTest.kt -include-runtime -d "$work/provider-mix.jar"
+java -jar "$work/provider-mix.jar"

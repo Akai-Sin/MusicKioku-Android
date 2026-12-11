@@ -2,7 +2,7 @@ package io.github.akaisin.musickioku
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class SpotifyTrack(val id: String, val title: String, val artists: String, val album: String) {
+data class SpotifyTrack(val id: String, val title: String, val artists: String, val album: String, val artistNames:List<String> = emptyList()) {
     val url: String get() = "https://open.spotify.com/track/$id"
 }
 object SpotifyParser {
@@ -19,8 +19,9 @@ object SpotifyParser {
         val id = obj.optString("id")
         val title = obj.optString("name").trim()
         if (!idPattern.matches(id) || title.isEmpty() || obj.optBoolean("is_local")) return null
-        return SpotifyTrack(id,title.take(500),objects(obj.optJSONArray("artists"))
-            .map { it.optString("name") }.filter { it.isNotBlank() }.joinToString(", ").take(500),
-            obj.optJSONObject("album")?.optString("name").orEmpty().take(500))
+        val names=objects(obj.optJSONArray("artists")).map{it.optString("name").trim().take(500)}
+            .filter{it.isNotBlank()}.distinct()
+        return SpotifyTrack(id,title.take(500),names.joinToString(", ").take(500),
+            obj.optJSONObject("album")?.optString("name").orEmpty().take(500),names)
     }
 }

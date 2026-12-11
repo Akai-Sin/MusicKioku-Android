@@ -73,3 +73,5 @@ Baseline [Android APK #74](https://github.com/Akai-Sin/MusicKioku-Android/action
 DASH FLAC, HLS AAC and WebM/Ogg Opus are connected to the existing HTTPS Rust DSP path for explicitly declared direct sources. [Android APK #75](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48847735622) passed on `9e715dd048e56e8bb4811d0cbb89acf6f629f97f`, including 145 Rust tests, Kotlin checks and APK signature verification. [Artifact containing MusicKioku.apk](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48847735622/artifacts/16555359790).
 
 This completes the confirmed Phase 3 handoff. Physical-device playback, behaviour under network stalls and RAM validation remain deferred.
+
+| Phase 4 queue mix adapter | Original desktop diversity_interleave exposed to bounded Kotlin metadata pools, CI pending | Connect existing local and authorized provider candidate pools, live queue and refresh semantics; device checks |

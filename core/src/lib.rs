@@ -18,6 +18,7 @@ pub fn equal_power_gains(progress: f32) -> (f32, f32) {
 
 
 pub mod mix;
+mod queue_mix_jni;
 pub mod model;
 pub mod locale;
 pub use mix::{estimate_bpm_from_flux,automix_transition_ms};

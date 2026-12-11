@@ -28,6 +28,7 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     var searched by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf("") }
     var failure by remember { mutableStateOf("") }
+    var mixSeed by remember { mutableStateOf<CatalogTrack?>(null) }
 
     fun open(url: Uri) {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
@@ -74,6 +75,7 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
                         Text(listOf(track.artist,track.album).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick={open(Uri.parse(track.officialUrl))}){Text("Open")}
+                    TextButton(onClick = { mixSeed = track }) { Text("Mix") }
                 }
             }
         }
@@ -83,4 +85,15 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
         TextButton(onClick={open(Uri.parse("https://open.spotify.com/"))}){Text("Open Spotify")}
     }
     if(failure.isNotBlank()) Text(failure,color=MaterialTheme.colorScheme.error)
+    mixSeed?.let { track ->
+        ProviderMixDialog(
+            title = track.title,
+            canMixArtist = !track.artistNames.firstOrNull().isNullOrBlank(),
+            load = { mode -> ProviderMixCatalog.youtube(catalog, track, mode)?.map {
+                ProviderMixResult(it.title, it.artist, it.officialUrl)
+            } },
+            onOpen = { open(Uri.parse(it)) },
+            onDismiss = { mixSeed = null },
+        )
+    }
 }

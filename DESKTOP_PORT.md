@@ -144,3 +144,7 @@ CI 48860289135 passed the native queue mix bridge. Artist and Album use existing
 
 ### Phase 4 — provider search pool subset
 CI 48862301938 passed local mix integration. Port the desktop Artist search and Mood/Genre search queries to the existing guest YTM catalog and Spotify OAuth track search; preserve structured artist names, provider IDs and pool order, pass candidates through original Rust mix. No radio, artist-page, album, home or playlist pools yet; no native audio authorization or provider UI activation. Unsupported modes fail closed and network errors propagate without additional retries. Offline policy tests added; CI pending. No PC writes.
+
+### Phase 4 — provider mix in the catalog
+
+[Android APK #80](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48865466214) passed the bounded provider search pools at `d56a6b6`. YouTube Music and Spotify catalog tracks now expose the supported Artist, Mood and Genre modes. The user selects a mode before network requests run on a worker. The dialog presents desktop-ordered results and opens tracks in their official service. It leaves the Android playback queue untouched. Broader pool discovery and authorized native playback remain open. Provider policy tests passed locally, and the Android build is pending CI.

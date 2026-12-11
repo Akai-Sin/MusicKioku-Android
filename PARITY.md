@@ -78,4 +78,4 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Local queue mix integration | Artist/Album local pools ranked through original Rust algorithm, bounded 30/35 results; guarded Up Next replacement, CI pending | Provider pools, mood/genre/AI mix, refresh and actual device validation |
 
-| Provider search pools | Desktop Artist and Mood/Genre search subset for guest YouTube and OAuth Spotify, original Rust mix ordering; CI pending | Provider UI, radio/album/home/playlist pools, authorized playback and refresh; live API validation |
+| Provider search pools | Desktop Artist and Mood/Genre search subset for guest YouTube and OAuth Spotify with original Rust mix ordering ([CI #80 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48865466214)). Android catalog rows can request and open the ordered results in the official services. | Radio/album/home/playlist pools, authorized native playback and refresh; live API and device validation |

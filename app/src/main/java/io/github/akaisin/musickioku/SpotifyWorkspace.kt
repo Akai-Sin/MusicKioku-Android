@@ -27,6 +27,7 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
     var busy by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf<List<SpotifyTrack>>(emptyList()) }
+    var mixSeed by remember { mutableStateOf<SpotifyTrack?>(null) }
     fun open(uri: Uri) {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
         catch (_: Exception) { error = "No browser or compatible app available." }
@@ -40,7 +41,7 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
             finally { busy=false }
         }
     }
-    LaunchedEffect(status.connected) { if(!status.connected) { tracks=emptyList(); loaded=false } }
+    LaunchedEffect(status.connected) { if(!status.connected) { tracks=emptyList(); loaded=false; mixSeed=null } }
     Text("Spotify $page",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=10.dp))
     if (!status.connected) {
         Text("Use your own registered Spotify app Client ID. Sign-in uses Spotify's official browser page.")
@@ -79,6 +80,7 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
                         Text(listOf(track.artists,track.album).filter{it.isNotBlank()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall)
                     }
                     TextButton(onClick={open(Uri.parse(track.url))}){Text("Open")}
+                    TextButton(enabled = !busy, onClick = { mixSeed = track }) { Text("Mix") }
                 }
             }
         }
@@ -87,4 +89,15 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
     if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error)
     TextButton(onClick={open(Uri.parse("https://open.spotify.com/"))}){Text("Open official Spotify")}
     Text("Playback opens Spotify; native streaming is not implemented.",style=MaterialTheme.typography.bodySmall)
+    if (status.connected) mixSeed?.let { track ->
+        ProviderMixDialog(
+            title = track.title,
+            canMixArtist = !track.artistNames.firstOrNull().isNullOrBlank(),
+            load = { mode -> ProviderMixCatalog.spotify(account, track, mode)?.map {
+                ProviderMixResult(it.title, it.artists, it.url)
+            } },
+            onOpen = { open(Uri.parse(it)) },
+            onDismiss = { mixSeed = null },
+        )
+    }
 }

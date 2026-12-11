@@ -46,6 +46,38 @@ impl RangeBuffer {
     pub fn total(&self)->u64{self.total}
     pub fn is_alive(&self)->bool{let x=self.inner.lock().unwrap();!x.cancelled&&x.error.is_none()}
     pub fn retained(&self)->u64{self.inner.lock().unwrap().retained}
+    /// The desktop warm-head gate: all initial configured blocks must be
+    /// present, not just the first response or the total downloaded bytes.
+    fn head_ready_locked(x:&Inner)->bool{
+        !x.cancelled&&x.error.is_none()&&
+            x.blocks.iter().take(head_blocks()).all(Option::is_some)
+    }
+    /// Non-blocking with respect to network I/O. Use this on the output
+    /// worker to decide whether a speculative source is ready to stage.
+    pub fn head_ready(&self)->bool{
+        Self::head_ready_locked(&self.inner.lock().unwrap())
+    }
+    /// True only while the complete buffer is still valid. Large windowed
+    /// sources may evict old blocks; retained bytes alone are not readiness.
+    pub fn is_complete(&self)->bool{
+        let x=self.inner.lock().unwrap();
+        !x.cancelled&&x.error.is_none()&&x.blocks.iter().all(Option::is_some)
+    }
+    /// Desktop warm_head adaptation for a speculative preparation worker,
+    /// never the AudioTrack renderer. The caller supplies a time budget;
+    /// cancellation/failure wakes the waiter and returns false immediately.
+    pub fn warm_head(&self,max_wait:Duration)->bool{
+        let started=Instant::now();
+        let mut x=self.inner.lock().unwrap();
+        loop{
+            if x.cancelled||x.error.is_some(){return false;}
+            if Self::head_ready_locked(&x){return true;}
+            let left=max_wait.saturating_sub(started.elapsed());
+            if left.is_zero(){return false;}
+            let (guard,_)=self.changed.wait_timeout(x,left.min(READ_TIMEOUT)).unwrap();
+            x=guard;
+        }
+    }
     pub fn enable_full_preload(&self)->bool{
         let mut x=self.inner.lock().unwrap();
         if x.cancelled||x.error.is_some()||!x.wants.is_empty()||self.total>MAX_RETAINED{return false;}
@@ -234,6 +266,58 @@ mod tests{
         b.cancel();assert!(worker.join().unwrap().to_string().contains("cancelled"));
         let b=RangeBuffer::new(65536,false).unwrap();let mut reader=b.reader().unwrap();
         b.fail("network unavailable".into());assert!(reader.read(&mut [0;1]).is_err());
+    }
+    #[test]
+    fn warm_head_requires_contiguous_initial_blocks(){
+        let count=head_blocks();
+        let b=RangeBuffer::new(block_start(count+2),true).unwrap();
+        assert!(!b.head_ready());
+        assert!(!b.warm_head(Duration::ZERO));
+        let first=claim(&b);
+        assert_eq!(first.index,0);
+        // Publish the remaining head before block zero. Out-of-order
+        // producer completion must never advertise a warm source early.
+        for _ in 1..count{let c=claim(&b);put(&b,c,7);}
+        assert!(!b.head_ready());
+        put(&b,first,1);
+        assert!(b.head_ready());
+        assert!(b.warm_head(Duration::ZERO));
+        assert!(!b.is_complete());
+        assert_eq!(b.claim(),Work::Wait);
+        assert!(b.enable_full_preload());
+        loop{match b.claim(){Work::Fetch(c)=>put(&b,c,2),Work::Done=>break,Work::Wait=>panic!("unexpected wait")}}
+        assert!(b.is_complete());
+    }
+    #[test]
+    fn warm_head_short_source_and_terminal_state(){
+        let b=RangeBuffer::new(42,true).unwrap();
+        let c=claim(&b);put(&b,c,9);
+        assert!(b.head_ready());
+        assert!(b.is_complete());
+        b.fail("stale validator".into());
+        assert!(!b.head_ready());
+        assert!(!b.is_complete());
+        assert!(!b.warm_head(Duration::from_secs(1)));
+        let b=RangeBuffer::new(42,true).unwrap();
+        let c=claim(&b);put(&b,c,9);
+        b.cancel();
+        assert!(!b.head_ready());
+        assert!(!b.is_complete());
+    }
+    #[test]
+    fn warm_head_waits_off_output_worker_and_wakes_on_cancel(){
+        let b=RangeBuffer::new(42,true).unwrap();
+        let other=b.clone();
+        let t=std::thread::spawn(move||other.warm_head(Duration::from_secs(2)));
+        let c=claim(&b);put(&b,c,9);
+        assert!(t.join().unwrap());
+        let b=RangeBuffer::new(42,true).unwrap();
+        let other=b.clone();
+        let t=std::thread::spawn(move||other.warm_head(Duration::from_secs(2)));
+        b.cancel();
+        assert!(!t.join().unwrap());
+        let b=RangeBuffer::new(42,true).unwrap();
+        assert!(!b.warm_head(Duration::from_millis(1)));
     }
     #[test]
     fn preload_bounds_and_limits(){

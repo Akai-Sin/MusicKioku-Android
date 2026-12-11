@@ -7,21 +7,54 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 
-data class Song(val uri: String, val title: String, val artist: String = "", val liked: Boolean = false, val album: String = "") {
+data class Song(val uri: String, val title: String, val artist: String = "", val liked: Boolean = false,
+    val album: String = "", val mimeType: String? = null) {
     fun item(): MediaItem = MediaItem.Builder().setMediaId(uri).setUri(uri)
+        .apply { DirectAudioSource.mime(uri,mimeType)?.let { setMimeType(it) } }
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album).build()).build()
+}
+
+/** Source format is an explicit declaration, not an inference from a URL suffix.
+ * Legacy entries keep automatic Media3 detection; the native worker still
+ * verifies range support and actual FLAC metadata before output starts.
+ */
+internal object DirectAudioSource {
+    const val FLAC = "audio/flac"
+    fun validHttps(value: String): Boolean {
+        val parsed = runCatching { URI(value) }.getOrNull() ?: return false
+        return parsed.scheme == "https" && !parsed.host.isNullOrBlank() &&
+            parsed.userInfo == null && parsed.fragment == null &&
+            (parsed.port == -1 || parsed.port in 1..65535)
+    }
+
+    fun mime(uri: String, declared: String?): String? {
+        if (!validHttps(uri)) return null
+        return when (declared) {
+            FLAC, "audio/x-flac" -> FLAC
+            else -> null
+        }
+    }
 }
 class Library(context: Context) {
     private val prefs = context.getSharedPreferences("library", Context.MODE_PRIVATE)
     fun load(): List<Song> = runCatching {
         val data = JSONArray(prefs.getString("songs", "[]"))
         (0 until data.length()).map { i -> data.getJSONObject(i).let {
-            Song(it.getString("uri"), it.getString("title"), it.optString("artist"), it.optBoolean("liked"), it.optString("album"))
+            val uri = it.getString("uri")
+            Song(uri, it.getString("title"), it.optString("artist"), it.optBoolean("liked"), it.optString("album"),
+                DirectAudioSource.mime(uri, it.optString("mimeType")))
         } }
     }.getOrDefault(emptyList())
     fun save(songs: List<Song>) {
-        val data = JSONArray(); songs.forEach { s -> data.put(JSONObject().put("uri",s.uri).put("title",s.title).put("artist",s.artist).put("liked",s.liked).put("album",s.album)) }
+        val data = JSONArray()
+        songs.forEach { s ->
+            val entry = JSONObject().put("uri",s.uri).put("title",s.title)
+                .put("artist",s.artist).put("liked",s.liked).put("album",s.album)
+            DirectAudioSource.mime(s.uri,s.mimeType)?.let { entry.put("mimeType",it) }
+            data.put(entry)
+        }
         prefs.edit().putString("songs", data.toString()).apply()
     }
     fun loadPlaylists(): List<LocalPlaylist> = runCatching {

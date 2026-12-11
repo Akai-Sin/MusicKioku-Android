@@ -7,6 +7,7 @@ import android.media.AudioTrack
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
+import java.net.URI
 
 /** Native session is owned by the calling worker thread, from create to close. */
 internal object NativeMixerTransport {
@@ -35,7 +36,7 @@ internal object NativeMixerTransport {
 internal data class NextLocalOffer(val requestId:Long,val generation:Long,val uid:Long,val uri:Uri,
     val cue:CueAnalysis?=null,val speed:Float=1f)
 
-/** Local sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
+/** Local and direct FLAC range sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
  * PlaybackService's compatible local path: caller must first own media audio focus,
  * stop the old player, and serialize playback commands on a dedicated worker.
  * No alternate user-facing playback mode or automatic playback is introduced.
@@ -43,11 +44,36 @@ internal data class NextLocalOffer(val requestId:Long,val generation:Long,val ui
 internal object DesktopAudioTrackOutput {
     fun playLocal(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
-        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onManualRejected:(ManualMailbox.Request<Uri>)->Unit={},onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},trackUid:Long=0,nextOffer:()->NextLocalOffer?={null},seekRequest:()->SeekMailbox.Request<Uri>?={null},manualRequest:()->ManualMailbox.Request<Uri>?={null},onManualRejected:(ManualMailbox.Request<Uri>)->Unit={},onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result =
+        play(context,uri,rate,atMs,cancelled,paused,hardPause,volume,tempo,effects,trackUid,nextOffer,
+            seekRequest,manualRequest,onManualRejected,onRoute,onState,null,null)
+
+    /** Internal single-source online output. The control side owns cancellation
+     * and must close it on stop/replacement even while native read is blocked.
+     * A seek or track change currently requires cancelling and reopening with
+     * a new owner and position; no automatic online queue or raw USB routing.
+     */
+    fun playRangeFlac(context:Context,uri:URI,rate:Int,atMs:Long,cancellation:RangeCancellation,
+        paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
+        tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},
+        trackUid:Long=0,onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
+        try{
+            val result=play(context,Uri.parse(uri.toString()),rate,atMs,{!cancellation.active()},paused,hardPause,
+                volume,tempo,effects,trackUid,{null},{null},{null},{},onRoute,onState,uri,cancellation)
+            return if(!cancellation.active())PcmOutputPump.Result.CANCELLED else result
+        }finally{cancellation.close()}
+    }
+
+    private fun play(context:Context,uri:Uri,rate:Int,atMs:Long,cancelled:()->Boolean,
+        paused:()->Boolean,hardPause:()->Boolean,volume:()->Float,tempo:()->RustTempoRequest,
+        effects:()->RustEffects,trackUid:Long,nextOffer:()->NextLocalOffer?,seekRequest:()->SeekMailbox.Request<Uri>?,
+        manualRequest:()->ManualMailbox.Request<Uri>?,onManualRejected:(ManualMailbox.Request<Uri>)->Unit,
+        onRoute:(Int)->Unit,onState:(Boolean,HandoffClock.Heard)->Unit,rangeUri:URI?,rangeOwner:RangeCancellation?):PcmOutputPump.Result {
         check(Looper.myLooper()!=Looper.getMainLooper()){"Audio output must run on a worker"}
         if(cancelled())return PcmOutputPump.Result.CANCELLED
         if(rate !in 8000..192000 || atMs<0 || !NativeCore.available ||
-            !SourceCompatibility.localCandidate(uri.scheme,uri.authority))
+            (rangeUri==null&&!SourceCompatibility.localCandidate(uri.scheme,uri.authority)) ||
+            (rangeUri!=null&&rangeOwner==null))
             return PcmOutputPump.Result.SOURCE_ERROR
         if(!NativeOutputLease.acquire())return PcmOutputPump.Result.OUTPUT_ERROR
         var nativeOpen=false
@@ -57,10 +83,18 @@ internal object DesktopAudioTrackOutput {
             if(!nativeOpen)return PcmOutputPump.Result.SOURCE_ERROR
             var appliedTempo=tempo()
             if(!NativeMixerTransport.setTempo(appliedTempo.speed,appliedTempo.keepPitch,appliedTempo.semitones))return PcmOutputPump.Result.SOURCE_ERROR
-            val asset=context.contentResolver.openAssetFileDescriptor(uri,"r")?:return PcmOutputPump.Result.SOURCE_ERROR
-            val duration=asset.use{
-                if(it.length<=0L||it.startOffset<0L)return PcmOutputPump.Result.SOURCE_ERROR
-                NativeMixerTransport.startLocal(it.parcelFileDescriptor.fd,it.startOffset,it.length,atMs)
+            val duration=if(rangeUri!=null){
+                val owner=rangeOwner?:return PcmOutputPump.Result.SOURCE_ERROR
+                val stream=HttpRangeSession.open(rangeUri,headOnly=true,cancellation=owner)
+                    ?:return if(cancelled())PcmOutputPump.Result.CANCELLED else PcmOutputPump.Result.SOURCE_ERROR
+                if(cancelled())return PcmOutputPump.Result.CANCELLED
+                NativeMixerTransport.startRangeFlac(stream.handle,atMs)
+            }else{
+                val asset=context.contentResolver.openAssetFileDescriptor(uri,"r")?:return PcmOutputPump.Result.SOURCE_ERROR
+                asset.use{
+                    if(it.length<=0L||it.startOffset<0L)return PcmOutputPump.Result.SOURCE_ERROR
+                    NativeMixerTransport.startLocal(it.parcelFileDescriptor.fd,it.startOffset,it.length,atMs)
+                }
             }
             if(duration<=0)return PcmOutputPump.Result.SOURCE_ERROR
             if(cancelled())return PcmOutputPump.Result.CANCELLED
@@ -111,7 +145,7 @@ internal object DesktopAudioTrackOutput {
             fun syncNext():Boolean{
                 // Limit render-ahead to one handoff. Wait until the next song
                 // is actually heard before preparing another one.
-                if(hushed||paused()||generation!=heard.generation)return true
+                if(rangeUri!=null||hushed||paused()||generation!=heard.generation)return true
                 val desired=nextOffer()?.takeIf{it.generation==generation}
                 if(desired==attempted)return true
                 if(prepared!=null&&!NativeMixerTransport.clearNext(generation))return false
@@ -208,6 +242,7 @@ internal object DesktopAudioTrackOutput {
                 return PcmOutputPump.Control.RESET
             }
             fun seekControl():PcmOutputPump.Control{
+                if(rangeUri!=null)return PcmOutputPump.Control.NONE
                 manualRequest()?.let{return manualControl(it)}
                 val request=seekRequest()?:return PcmOutputPump.Control.NONE
                 // Never apply a seek to an already-rendered different song.

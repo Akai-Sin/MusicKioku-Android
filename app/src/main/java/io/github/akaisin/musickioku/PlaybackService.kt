@@ -55,7 +55,7 @@ class PlaybackService : MediaSessionService() {
     private val startupWindow=NativeStartupWindow<StartupSelection>()
     private fun observeStartup(player:ExoPlayer)=startupWindow.observe(
         StartupSelection(player,player.currentMediaItemIndex,player.currentMediaItem),player.isPlaying)
-    private data class RouteKey(val queue:QueueTransfer<MediaItem>,val positionKey:Long,val playing:Boolean,val revision:Long,val rawDeviceId:Int?){
+    private data class RouteKey(val queue:QueueTransfer<MediaItem>,val positionKey:Long,val playing:Boolean,val revision:Long,val rawDeviceId:Int?,val rangeMode:Boolean=false){
         val items get()=queue.items
         val index get()=queue.index
     }
@@ -157,6 +157,8 @@ class PlaybackService : MediaSessionService() {
     }
     private fun modeMessage()=if((session?.player as? DesktopSessionPlayer)?.rawDeviceId!=null)
         "Rust raw USB: exact float mixer required; DAC bits unverified."
+        else if((session?.player as? DesktopSessionPlayer)?.rangeMode==true)
+        "Desktop Rust DSP: HTTPS FLAC range, float PCM, Android mixer."
         else if(session?.player is DesktopSessionPlayer)
         "Desktop Rust DSP: local float PCM, Android mixer."
         else if(activeMode==OutputMode.HI_RES)
@@ -249,6 +251,10 @@ class PlaybackService : MediaSessionService() {
         local!=null&&SourceCompatibility.localCandidate(local.uri.scheme,local.uri.authority)&&
             local.drmConfiguration==null&&local.adsConfiguration==null&&local.subtitleConfigurations.isEmpty()
     }
+    private fun rangeQueue(items:List<MediaItem>):Boolean=items.isNotEmpty()&&
+        items.all{DesktopSessionPlayer.rangeCandidate(it)}
+    private fun supportedNativeQueue(player:DesktopSessionPlayer,items:List<MediaItem>):Boolean=
+        if(player.rangeMode)rangeQueue(items) else localQueue(items)
     private fun commonNativeConfig():Boolean=activeBuffer==BufferProfile.BALANCED&&
         modeSettings.load()==activeMode&&modeSettings.buffer()==activeBuffer&&!PreloadSettings(this).enabled()
     private fun eligibleMode():Boolean=activeMode==OutputMode.DSP&&commonNativeConfig()
@@ -269,8 +275,15 @@ class PlaybackService : MediaSessionService() {
             !NativeCore.available||(!eligibleMode()&&rawId==null)||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
         val transfer=queueTransfer(old)?:return null
         val items=transfer.items
-        if(!localQueue(items)||items==blockedQueue||transfer.index !in items.indices)return null
-        return RouteKey(transfer,old.currentPosition.coerceAtLeast(0),old.playWhenReady,routeRevision,rawId)
+        if(items==blockedQueue||transfer.index !in items.indices)return null
+        val range=rawId==null&&eligibleMode()&&rangeQueue(items)
+        if(!range&&!localQueue(items))return null
+        // The existing local probe cannot inspect HTTPS resources. A direct
+        // FLAC candidate must pass the native range/decoder validation on its
+        // own worker. Never transfer a known out-of-bounds position.
+        val position=old.currentPosition.coerceAtLeast(0)
+        if(range&&(position>=43_200_000L||(old.duration>0&&position>=old.duration)))return null
+        return RouteKey(transfer,position,old.playWhenReady,routeRevision,rawId,range)
     }
     private fun syncNativeWakeLock(renew:Boolean=false){
         val player=session?.player
@@ -299,10 +312,11 @@ class PlaybackService : MediaSessionService() {
         val old=current.player
         if(old is DesktopSessionPlayer){
             val items=old.queueTransfer().items
+            val supported=supportedNativeQueue(old,items)
             val problem=when{
                 old===frozen->fallbackReason
                 old.playerError!=null->"Rust source or output failed; Media3 fallback."
-                !localQueue(items)->"Queue includes an unsupported source; Media3 fallback."
+                !supported->"Queue includes an unsupported source; Media3 fallback."
                 old.rawDeviceId!=null&&!RawServicePolicy.sameSelection(old.rawDeviceId,UsbMixerStatus.request.value)->
                     "Raw USB selection changed; playback paused."
                 old.rawDeviceId!=null&&eligibleRawId(old)!=old.rawDeviceId&&!old.playWhenReady->"Output configuration changed."
@@ -311,7 +325,7 @@ class PlaybackService : MediaSessionService() {
             }
             if(problem!=null){
                 if(frozen!==old){
-                    if(old.playerError!=null||!localQueue(items))blockedQueue=items
+                    if(old.playerError!=null||!supported)blockedQueue=items
                     fallbackReason=problem;frozen=old;old.freezeForHandoff()
                 }
                 if(!old.outputStopped){
@@ -328,6 +342,14 @@ class PlaybackService : MediaSessionService() {
         if(key==null){if(probeJob!=null)cancelProbe();return}
         val ticket=probeGate.begin(key)?:return
         probeJob?.cancel()
+        if(key.rangeMode){
+            // No synchronous network I/O on the main looper and no
+            // duplicate preflight download. The native worker validates
+            // the HTTPS range response, strong validator and FLAC metadata.
+            probeJob=null
+            if(probeGate.accept(ticket,routeKey(old)))activateRust(old,key,null)
+            return
+        }
         probeJob=outputScope.launch{
             val uri=key.items[key.index].localConfiguration?.uri?:return@launch
             val probePosition=old.currentPosition.coerceAtLeast(0L)
@@ -343,15 +365,16 @@ class PlaybackService : MediaSessionService() {
                 SourceCompatibility.Backend.RUST_LOCAL)activateRust(old,key,format!!)
         }
     }
-    private fun activateRust(old:ExoPlayer,key:RouteKey,format:SourceCompatibility.Format){
+    private fun activateRust(old:ExoPlayer,key:RouteKey,format:SourceCompatibility.Format?){
         val current=session?:return
         if(current.player!==old||routeKey(old)!=key)return
         val position=old.currentPosition.coerceAtLeast(0)
-        if(position>=format.durationMs)return
+        if(!key.rangeMode&&(format==null||position>=format.durationMs))return
+        if(key.rangeMode&&(position>=43_200_000L||(old.duration>0&&position>=old.duration)))return
         switching=true
         var replacement:DesktopSessionPlayer?=null
         try{
-            val next=DesktopSessionPlayer(this,key.rawDeviceId)
+            val next=DesktopSessionPlayer(this,key.rawDeviceId,key.rangeMode)
             replacement=next
             if(!next.adoptQueue(key.queue,position))throw IllegalStateException("Invalid native queue transfer")
             next.repeatMode=old.repeatMode
@@ -381,6 +404,11 @@ class PlaybackService : MediaSessionService() {
                 EqualizerStatus.publish(EqStatus("Bypassed in Rust raw USB mode."))
                 CrossfadeStatus.publish("Bypassed in Rust raw USB mode.")
                 PreloadStatus.publish(PreloadReport("Raw output opens each track separately."))
+            }else if(key.rangeMode){
+                DspStatus.publish("Desktop Rust DSP: waiting for HTTPS FLAC PCM.")
+                EqualizerStatus.publish(EqStatus("Waiting for native PCM."))
+                CrossfadeStatus.publish("Online crossfade not yet supported.")
+                PreloadStatus.publish(PreloadReport("Online native source opens on demand."))
             }else{
                 DspStatus.publish("Desktop Rust DSP: waiting for local PCM.")
                 EqualizerStatus.publish(EqStatus("Waiting for native PCM."))

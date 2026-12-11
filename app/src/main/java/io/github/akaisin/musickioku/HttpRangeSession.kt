@@ -47,6 +47,17 @@ internal class HttpRangeSession private constructor(
     private val pool=Executors.newFixedThreadPool(4){r->Thread(r,"MusicKioku-Range").apply{isDaemon=true}}
     private fun alive()=!closed.get()&&NativeRangeTransport.alive(handle)
     fun promote()=alive()&&NativeRangeTransport.promote(handle)
+    /** Snapshot only: no HTTPS call and no waiting for missing ranges. */
+    fun headReady()=!closed.get()&&NativeRangeTransport.headReady(handle)
+    fun isComplete()=!closed.get()&&NativeRangeTransport.isComplete(handle)
+
+    /** Preparation worker only. The native wait is bounded and wakes on
+     * cancellation; never call this from the AudioTrack render loop.
+     */
+    fun warmHead(waitMs:Long=2000):Boolean {
+        if(waitMs !in 0L..2000L||closed.get())return false
+        return NativeRangeTransport.warmHead(handle,waitMs)&&!closed.get()
+    }
     private fun start(){repeat(4){pool.execute{worker()}}}
     private fun worker(){
         val claim=LongArray(4)
@@ -133,6 +144,31 @@ internal class HttpRangeSession private constructor(
                 if(input.read()!=-1)throw Fatal()
             }
             return data
+        }
+        /** Open one speculative source on a preparation worker. The caller
+         * retains its single-use cancellation owner from before the probe
+         * until consumption or discard. A full preload is optional and
+         * still limited by the Rust 32 MiB per-stream budget; larger sources
+         * retain only the configured head until a decoder attaches.
+         *
+         * A returned session is NOT necessarily ready: poll headReady()
+         * without blocking, or warmHead() on the preparation worker.
+         * Closing the owner wakes pending native reads and rejects late
+         * resources. Do not close it after handing the same session to a
+         * decoder; transfer ownership together with the session.
+         */
+        fun openPreload(uri:URI,cancellation:RangeCancellation,full:Boolean):HttpRangeSession?{
+            val session=open(uri,headOnly=true,cancellation=cancellation)?:return null
+            return try{
+                if(full)session.promote()
+                if(!cancellation.active()||!session.alive()){
+                    cancellation.close();null
+                }else session
+            }catch(_:Exception){
+                cancellation.close();null
+            }catch(_:LinkageError){
+                cancellation.close();null
+            }
         }
         /** Blocking probe; invoke only on a worker. Null means use existing backend.
          * Keep cancellation on the control side until the worker exits. Closing it

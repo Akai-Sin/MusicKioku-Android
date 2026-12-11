@@ -7,6 +7,9 @@ internal object NativeRangeTransport {
     external fun publish(handle:Long,index:Long,start:Long,end:Long,token:Long,data:ByteArray):Boolean
     external fun alive(handle:Long):Boolean
     external fun promote(handle:Long):Boolean
+    external fun headReady(handle:Long):Boolean
+    external fun isComplete(handle:Long):Boolean
+    external fun warmHead(handle:Long,waitMs:Long):Boolean
     external fun fail(handle:Long)
     external fun close(handle:Long)
 }

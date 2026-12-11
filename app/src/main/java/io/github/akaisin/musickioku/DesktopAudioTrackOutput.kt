@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
 import java.net.URI
+import java.util.concurrent.Executors
 
 /** Native session is owned by the calling worker thread, from create to close. */
 internal object NativeMixerTransport {
@@ -53,18 +54,18 @@ internal object DesktopAudioTrackOutput {
         play(context,uri,rate,atMs,cancelled,paused,hardPause,volume,tempo,effects,trackUid,nextOffer,
             seekRequest,manualRequest,onManualRejected,onRoute,onState,null,null)
 
-    /** Internal single-source online output. The control side owns cancellation
-     * and must close it on stop/replacement even while native read is blocked.
-     * A seek or track change currently requires cancelling and reopening with
-     * a new owner and position; no automatic online queue or raw USB routing.
+    /** Online output can stage one next FLAC on a separate worker.
+     * The request owner cancels both HTTP sessions, even during decoder I/O.
+     * Explicit seeks still reopen the session; no raw USB or online overlap.
      */
     fun playRangeFlac(context:Context,uri:URI,rate:Int,atMs:Long,cancellation:RangeCancellation,
         paused:()->Boolean={false},hardPause:()->Boolean={false},volume:()->Float={1f},
         tempo:()->RustTempoRequest={RustTempoRequest()},effects:()->RustEffects={RustEffects(EqConfig(),DesktopDspSettings())},
-        trackUid:Long=0,onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->}):PcmOutputPump.Result {
+        trackUid:Long=0,onRoute:(Int)->Unit={},onState:(Boolean,HandoffClock.Heard)->Unit={_,_->},
+        nextOffer:()->NextLocalOffer?={null}):PcmOutputPump.Result {
         try{
             val result=play(context,Uri.parse(uri.toString()),rate,atMs,{!cancellation.active()},paused,hardPause,
-                volume,tempo,effects,trackUid,{null},{null},{null},{},onRoute,onState,uri,cancellation)
+                volume,tempo,effects,trackUid,nextOffer,{null},{null},{},onRoute,onState,uri,cancellation)
             return if(!cancellation.active())PcmOutputPump.Result.CANCELLED else result
         }finally{cancellation.close()}
     }
@@ -83,13 +84,37 @@ internal object DesktopAudioTrackOutput {
         if(!NativeOutputLease.acquire())return PcmOutputPump.Result.OUTPUT_ERROR
         var nativeOpen=false
         var sink:AudioTrack?=null
+        val owners=if(rangeUri!=null)RangeHandoffOwners() else null
+        // Only the preparation worker may open a speculative decoder.
+        val prepareWorker=if(owners!=null)Executors.newSingleThreadExecutor{r->
+            Thread(r,"MusicKioku-NextFLAC").apply{isDaemon=true}
+        }else null
+        val cleanupWorker=if(owners!=null)Executors.newSingleThreadExecutor{r->
+            Thread(r,"MusicKioku-NextCleanup").apply{isDaemon=true}
+        }else null
+        class RangeCandidate(val offer:NextLocalOffer,val owner:RangeCancellation){
+            @Volatile var handle=0L
+            @Volatile var length=0L // 0=pending, negative=failed
+            @Volatile var discarded=false
+        }
+        var rangeCandidate:RangeCandidate?=null
+        fun retire(owner:RangeCancellation){
+            cleanupWorker?.execute{owner.close()}
+        }
+        fun discardStage(candidate:RangeCandidate){
+            candidate.discarded=true
+            val h=candidate.handle
+            if(h>0)runCatching{NativeMixerTransport.discardNextRangeFlac(h)}
+            owners?.discard(candidate.owner)?.let{retire(it)}
+        }
         try{
+            if(owners!=null&&rangeOwner?.attach(owners)!=true)return PcmOutputPump.Result.CANCELLED
             nativeOpen=NativeMixerTransport.create(rate)
             if(!nativeOpen)return PcmOutputPump.Result.SOURCE_ERROR
             var appliedTempo=tempo()
             if(!NativeMixerTransport.setTempo(appliedTempo.speed,appliedTempo.keepPitch,appliedTempo.semitones))return PcmOutputPump.Result.SOURCE_ERROR
             val duration=if(rangeUri!=null){
-                val owner=rangeOwner?:return PcmOutputPump.Result.SOURCE_ERROR
+                val owner=owners?.initial?:return PcmOutputPump.Result.SOURCE_ERROR
                 val stream=HttpRangeSession.open(rangeUri,headOnly=true,cancellation=owner)
                     ?:return if(cancelled())PcmOutputPump.Result.CANCELLED else PcmOutputPump.Result.SOURCE_ERROR
                 if(cancelled())return PcmOutputPump.Result.CANCELLED
@@ -147,10 +172,79 @@ internal object DesktopAudioTrackOutput {
             var spectrumReady=false
             var lastSpectrumMs=0L
             val spectrum=FloatArray(24)
+            fun clearRangeNext():Boolean{
+                val candidate=rangeCandidate?:return true
+                if(prepared!=null&&!NativeMixerTransport.clearNext(generation))return false
+                prepared=null
+                rangeCandidate=null
+                discardStage(candidate)
+                return true
+            }
+            fun syncRangeNext():Boolean{
+                val group=owners?:return false
+                val worker=prepareWorker?:return false
+                val desired=if(!hushed&&!paused()&&generation==heard.generation)
+                    nextOffer()?.takeIf{it.generation==generation} else null
+                val existing=rangeCandidate
+                if(existing!=null&&existing.offer!=desired){
+                    if(!clearRangeNext())return false
+                }
+                if(desired==null){attempted=null;return true}
+                val candidate=rangeCandidate
+                if(candidate!=null){
+                    if(prepared!=null)return true
+                    if(candidate.length==0L)return true
+                    if(candidate.length<0||!candidate.owner.active()){
+                        if(!clearRangeNext())return false
+                        return true
+                    }
+                    val length=NativeMixerTransport.adoptNextRangeFlac(generation,candidate.handle)
+                    if(length<=0){
+                        if(!clearRangeNext())return false
+                        return true
+                    }
+                    prepared=Prepared(desired,length,0)
+                    return true
+                }
+                if(attempted==desired)return true
+                attempted=desired
+                val url=runCatching{URI(desired.uri.toString())}.getOrNull()
+                    ?.takeIf{it.scheme=="https"&&it.host!=null&&it.userInfo==null&&it.fragment==null}
+                    ?:return true
+                val owner=RangeCancellation()
+                if(!group.adopt(owner)){retire(owner);return !cancelled()}
+                val pending=RangeCandidate(desired,owner)
+                rangeCandidate=pending
+                worker.execute{
+                    try{
+                        if(pending.discarded||!owner.active())return@execute
+                        val stream=HttpRangeSession.openPreload(url,owner,full=true)?:return@execute
+                        pending.handle=stream.handle
+                        // A slow next source must not stall the current renderer.
+                        if(!pending.discarded&&owner.active()&&stream.warmHead()){
+                            val length=NativeMixerTransport.stageNextRangeFlac(stream.handle)
+                            if(length>0&&!pending.discarded&&owner.active()){
+                                pending.length=length
+                                return@execute
+                            }
+                        }
+                    }catch(_:Exception){}catch(_:LinkageError){}
+                    finally{
+                        // A cancellation can race a successful native stage.
+                        if(pending.discarded||!owner.active()||pending.length<=0){
+                            val h=pending.handle
+                            if(h>0)runCatching{NativeMixerTransport.discardNextRangeFlac(h)}
+                            pending.length=-1
+                        }
+                    }
+                }
+                return true
+            }
             fun syncNext():Boolean{
                 // Limit render-ahead to one handoff. Wait until the next song
                 // is actually heard before preparing another one.
-                if(rangeUri!=null||hushed||paused()||generation!=heard.generation)return true
+                if(rangeUri!=null)return syncRangeNext()
+                if(hushed||paused()||generation!=heard.generation)return true
                 val desired=nextOffer()?.takeIf{it.generation==generation}
                 if(desired==attempted)return true
                 if(prepared!=null&&!NativeMixerTransport.clearNext(generation))return false
@@ -205,6 +299,15 @@ internal object DesktopAudioTrackOutput {
                     if(g!=generation){
                         val (offer,length,lead)=prepared?:return -1
                         if(!clock.begin(g,offer.uid,length,NativeMixerTransport.transitionFrame()-nativeOrigin,lead))return -1
+                        if(rangeUri!=null){
+                            val candidate=rangeCandidate?:return -1
+                            if(candidate.offer!=offer)return -1
+                            val retired=owners?.promote(candidate.owner)?:return -1
+                            rangeCandidate=null
+                            // Release the previous HTTP session only after the
+                            // Rust mixer commits its next generation.
+                            retire(retired)
+                        }
                         sourceDuration=length;generation=g;currentUri=offer.uri;prepared=null;attempted=null
                     }
                     if(!clock.record(n/2,NativeMixerTransport.positionMs()))return -1
@@ -291,7 +394,9 @@ internal object DesktopAudioTrackOutput {
                     onState(isPaused,heard)
                 },fadeFrames=(rate*260/1000).coerceAtLeast(1),hardPause=hardPause,onHush={on->
                     // PC cancels any queued-but-unstarted track on pause.
-                    if(on&&prepared!=null){
+                    if(on&&rangeUri!=null){
+                        if(!clearRangeNext())return@run false
+                    }else if(on&&prepared!=null){
                         if(!NativeMixerTransport.clearNext(generation))return@run false
                         prepared=null
                     }
@@ -313,6 +418,16 @@ internal object DesktopAudioTrackOutput {
                 runCatching{track.release()}
             }
             if(nativeOpen){runCatching{NativeMixerTransport.close()};SpectrumStatus.clear()}
+            // Stop the request's two owners before releasing the lease.
+            // A late preparation must discard its own native stage.
+            rangeCandidate?.let{candidate->
+                candidate.discarded=true
+                val h=candidate.handle
+                if(h>0)runCatching{NativeMixerTransport.discardNextRangeFlac(h)}
+            }
+            owners?.close()
+            prepareWorker?.shutdown()
+            cleanupWorker?.shutdown()
             AudioTrackStatus.publish(AudioTrackStats());AudioOutputStatus.sinkInput(null)
             NativeOutputLease.release()
         }

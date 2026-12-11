@@ -55,5 +55,22 @@ fun main(){
     val exo=QueueTransfer(listOf("a","a","b"),1,listOf(2,0,1))
     check(to.adopt(exo)&&to.index==2&&to.transfer()==exo)
     check(to.setShuffle(false){null}&&to.index==1)
-    println("Session queue: duplicate identity, edits, repeat, shuffle and restore checks passed")
+    val online=SessionQueue<String>()
+    online.set(listOf("same.flac","same.flac","next.flac"),0)
+    val first=online.current!!.uid
+    val second=online.items[1].uid
+    val third=online.items[2].uid
+    check(online.peekNextFor(first,0)?.uid==second)
+    check(online.peekNextFor(first,1)?.uid==first)
+    check(online.peekNextFor(second,0)==null)
+    online.move(2,3,1)
+    check(online.peekNextFor(first,0)?.uid==third)
+    check(online.select(1))
+    check(online.peekNextFor(first,0)==null)
+    check(online.peekNextFor(third,0)?.uid==second)
+    online.remove(2,3)
+    check(online.peekNextFor(third,0)==null)
+    check(online.peekNextFor(third,2)?.uid==first)
+    check(online.peekNextFor(third,1)?.uid==third)
+    println("Session queue: duplicate identity, edits, repeat, shuffle, restore and online offer checks passed")
 }

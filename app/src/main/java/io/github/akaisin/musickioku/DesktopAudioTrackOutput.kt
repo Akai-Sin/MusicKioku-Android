@@ -192,7 +192,15 @@ internal object DesktopAudioTrackOutput {
                 if(desired==null){attempted=null;return true}
                 val candidate=rangeCandidate
                 if(candidate!=null){
-                    if(prepared!=null)return true
+                    if(prepared!=null){
+                        // A speculative transport can fail after its decoder
+                        // was queued. Until the native generation commits,
+                        // discard only that candidate and let normal EOF
+                        // selection reopen the next track if necessary.
+                        if(!candidate.owner.active()||!NativeRangeTransport.alive(candidate.handle))
+                            return clearRangeNext()
+                        return true
+                    }
                     if(candidate.length==0L)return true
                     if(candidate.length<0||!candidate.owner.active()){
                         if(!clearRangeNext())return false

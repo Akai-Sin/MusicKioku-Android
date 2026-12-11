@@ -89,6 +89,7 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
         if(closing||rangeId!=s.id||s.trackUid!=uid||atMs !in 0L until 43_200_000L||
             s.state !in setOf(PlaybackCommands.State.PREPARING,PlaybackCommands.State.PLAYING,PlaybackCommands.State.PAUSED))return false
         if(!commands.seek(atMs))return false
+        nextOffer=null
         rangeId=commands.snapshot.id
         lastRoute=null;lastFailure=null
         cancelRangeLocked()
@@ -155,6 +156,7 @@ internal class DesktopPlaybackController(context:Context,private val rawDeviceId
                         else DesktopAudioTrackOutput.playRangeFlac(app,url,r.rate,r.atMs,owner,
                             paused={commands.isPaused(r.id)},hardPause={immediatePause},volume={volume},
                             tempo={tempo},effects={effects},trackUid=r.trackUid,
+                            nextOffer={nextOffer?.takeIf{it.requestId==r.id}},
                             onRoute={lastRoute=r.id to it},
                             onState={paused,heard->
                                 commands.report(r.id,if(paused)PlaybackCommands.State.PAUSED else PlaybackCommands.State.PLAYING,

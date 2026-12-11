@@ -110,6 +110,12 @@ internal class SessionQueue<T> {
         if(repeat==2)return entries.first()
         return null
     }
+    /** A speculative next offer belongs to the heard current UID, not
+     * merely a media ID or a stale playlist index after a queue edit. */
+    fun peekNextFor(heardUid:Long,repeat:Int):Entry<T>?{
+        if(current?.uid!=heardUid)return null
+        return peekNext(repeat)
+    }
     fun advance(repeat:Int):Boolean{
         val next=peekNext(repeat)?:return false
         return select(entries.indexOfFirst{it.uid==next.uid})

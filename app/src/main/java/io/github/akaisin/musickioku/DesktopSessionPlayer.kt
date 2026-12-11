@@ -238,7 +238,21 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
         cueKey=null;cueJob?.cancel();cueJob=null;cueAnalysis=null
     }
     private fun refreshNext(){
-        if(frozen||rawDeviceId!=null||rangeMode)return
+        if(frozen||rawDeviceId!=null)return
+        if(rangeMode){
+            // Only offer a candidate once the current generation is heard.
+            // A queue edit/repeat change replaces this one immutable offer.
+            // Online gapless is EOF-only: no local cue scans or overlap.
+            val id=active
+            val s=engine.state
+            val candidate=if(wantPlay&&id!=null&&s.id==id&&
+                s.state==PlaybackCommands.State.PLAYING&&s.generation==heardGeneration)
+                queue.peekNextFor(s.trackUid,repeat) else null
+            val uri=candidate?.item?.localConfiguration?.uri
+            engine.offerNext(if(id!=null&&candidate!=null&&uri!=null&&rangeCandidate(candidate.item))
+                NextLocalOffer(id,heardGeneration,candidate.uid,uri) else null)
+            return
+        }
         val id=active
         val candidate=queue.peekNext(repeat)
         val uri=candidate?.item?.localConfiguration?.uri
@@ -274,7 +288,15 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
     private fun captureRestartPosition(){
         if(rawDeviceId==null&&!rangeMode)return
         val s=engine.state
-        if(active==s.id&&queue.current?.uid==s.trackUid){
+        if(active!=s.id)return
+        // A gapless boundary may have reached the sink since the last
+        // main-looper poll. Capture its actual heard UID before pausing
+        // or freezing, rather than reopening the previous track.
+        if(rangeMode&&s.generation>heardGeneration){
+            val index=queue.items.indexOfFirst{it.uid==s.trackUid}
+            if(index>=0){queue.select(index);heardGeneration=s.generation}
+        }
+        if(queue.current?.uid==s.trackUid){
             pos=s.positionMs;duration=s.durationMs
         }
     }

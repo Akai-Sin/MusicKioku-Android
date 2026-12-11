@@ -255,9 +255,11 @@ class PlaybackService : MediaSessionService() {
         items.all{DesktopSessionPlayer.rangeCandidate(it)}
     private fun supportedNativeQueue(player:DesktopSessionPlayer,items:List<MediaItem>):Boolean=
         if(player.rangeMode)rangeQueue(items) else localQueue(items)
-    private fun commonNativeConfig():Boolean=activeBuffer==BufferProfile.BALANCED&&
-        modeSettings.load()==activeMode&&modeSettings.buffer()==activeBuffer&&!PreloadSettings(this).enabled()
-    private fun eligibleMode():Boolean=activeMode==OutputMode.DSP&&commonNativeConfig()
+    private fun commonNativeConfig(rangeMode:Boolean=false):Boolean=NativePlaybackLifecycle.configEligible(
+        activeBuffer==BufferProfile.BALANCED,
+        modeSettings.load()==activeMode&&modeSettings.buffer()==activeBuffer,
+        PreloadSettings(this).enabled(),rangeMode)
+    private fun eligibleMode(rangeMode:Boolean=false):Boolean=activeMode==OutputMode.DSP&&commonNativeConfig(rangeMode)
     private fun eligibleRawId(player:Player):Int?{
         val selected=UsbMixerStatus.request.value
         return selected.takeIf{commonNativeConfig()&&RawServicePolicy.candidate(Build.VERSION.SDK_INT,
@@ -272,12 +274,12 @@ class PlaybackService : MediaSessionService() {
                 suppressed=old.playbackSuppressionReason!=Player.PLAYBACK_SUPPRESSION_REASON_NONE,
                 hasPlayed=hasPlayed)||
             old.playerError!=null||
-            !NativeCore.available||(!eligibleMode()&&rawId==null)||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
+            !NativeCore.available||(!eligibleMode(true)&&rawId==null)||old.mediaItemCount !in 1..ResumeQueue.LIMIT)return null
         val transfer=queueTransfer(old)?:return null
         val items=transfer.items
         if(items==blockedQueue||transfer.index !in items.indices)return null
-        val range=rawId==null&&eligibleMode()&&rangeQueue(items)
-        if(!range&&!localQueue(items))return null
+        val range=rawId==null&&eligibleMode(true)&&rangeQueue(items)
+        if(!range&&(!localQueue(items)||(rawId==null&&!eligibleMode())))return null
         // The existing local probe cannot inspect HTTPS resources. A direct
         // FLAC candidate must pass the native range/decoder validation on its
         // own worker. Never transfer a known out-of-bounds position.
@@ -320,7 +322,7 @@ class PlaybackService : MediaSessionService() {
                 old.rawDeviceId!=null&&!RawServicePolicy.sameSelection(old.rawDeviceId,UsbMixerStatus.request.value)->
                     "Raw USB selection changed; playback paused."
                 old.rawDeviceId!=null&&eligibleRawId(old)!=old.rawDeviceId&&!old.playWhenReady->"Output configuration changed."
-                old.rawDeviceId==null&&!eligibleMode()&&!old.playWhenReady->"Output configuration changed."
+                old.rawDeviceId==null&&!eligibleMode(old.rangeMode)&&!old.playWhenReady->"Output configuration changed."
                 else->null
             }
             if(problem!=null){
@@ -407,8 +409,8 @@ class PlaybackService : MediaSessionService() {
             }else if(key.rangeMode){
                 DspStatus.publish("Desktop Rust DSP: waiting for HTTPS FLAC PCM.")
                 EqualizerStatus.publish(EqStatus("Waiting for native PCM."))
-                CrossfadeStatus.publish("Online crossfade not yet supported.")
-                PreloadStatus.publish(PreloadReport("Online native source opens on demand."))
+                CrossfadeStatus.publish("Online FLAC gapless; overlap not yet supported.")
+                PreloadStatus.publish(PreloadReport("Waiting for online next track."))
             }else{
                 DspStatus.publish("Desktop Rust DSP: waiting for local PCM.")
                 EqualizerStatus.publish(EqStatus("Waiting for native PCM."))

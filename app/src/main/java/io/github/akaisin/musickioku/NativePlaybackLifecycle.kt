@@ -11,6 +11,13 @@ internal object NativePlaybackLifecycle {
         return initialBuffering&&!suppressed&&!hasPlayed&&position==0L&&
             (duration<0L||duration>0L)
     }
+    // Only the online range path owns its own bounded speculative cache.
+    // Local and raw routes retain the existing Media3-preload exclusion.
+    fun configEligible(balanced:Boolean,matching:Boolean,preloadEnabled:Boolean,rangeMode:Boolean):Boolean =
+        balanced&&matching&&(!preloadEnabled||rangeMode)
+    // The minimal head is for gapless preparation even with full-track
+    // preload disabled. Avoid optional full-track caching on low-RAM devices.
+    fun fullRangePreload(enabled:Boolean,lowRam:Boolean):Boolean=enabled&&!lowRam
     fun keepCpu(native:Boolean,playWhenReady:Boolean,readyOrBuffering:Boolean,frozen:Boolean,destroying:Boolean):Boolean =
         native&&playWhenReady&&readyOrBuffering&&!frozen&&!destroying
 }

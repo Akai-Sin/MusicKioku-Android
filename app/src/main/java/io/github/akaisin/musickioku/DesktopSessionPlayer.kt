@@ -69,6 +69,8 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
     private val cueScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val cueIo=Dispatchers.IO.limitedParallelism(1)
     private val fadeSettings=CrossfadeSettings(app)
+    private val rangePreloadSettings=PreloadSettings(app)
+    private val lowRam=app.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice ?: true
     private data class CueKey(val offer:NextLocalOffer,val current:android.net.Uri,val duration:Long,val config:CrossfadeConfig)
     private var cueKey:CueKey?=null
     private var cueJob:Job?=null
@@ -250,7 +252,8 @@ internal class DesktopSessionPlayer(context:Context,internal val rawDeviceId:Int
                 queue.peekNextFor(s.trackUid,repeat) else null
             val uri=candidate?.item?.localConfiguration?.uri
             engine.offerNext(if(id!=null&&candidate!=null&&uri!=null&&rangeCandidate(candidate.item))
-                NextLocalOffer(id,heardGeneration,candidate.uid,uri) else null)
+                NextLocalOffer(id,heardGeneration,candidate.uid,uri,
+                    fullPreload=NativePlaybackLifecycle.fullRangePreload(rangePreloadSettings.enabled(),lowRam)) else null)
             return
         }
         val id=active

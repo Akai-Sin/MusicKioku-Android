@@ -40,7 +40,7 @@ internal object NativeMixerTransport {
 }
 
 internal data class NextLocalOffer(val requestId:Long,val generation:Long,val uid:Long,val uri:Uri,
-    val cue:CueAnalysis?=null,val speed:Float=1f)
+    val cue:CueAnalysis?=null,val speed:Float=1f,val fullPreload:Boolean=false)
 
 /** Local and direct FLAC range sources -> Rust Tempo/Mixer/DSP -> one stereo float AudioTrack.
  * PlaybackService's compatible local path: caller must first own media audio focus,
@@ -178,6 +178,7 @@ internal object DesktopAudioTrackOutput {
                 prepared=null
                 rangeCandidate=null
                 discardStage(candidate)
+                PreloadStatus.publish(PreloadReport("Online next-track preparation cleared."))
                 return true
             }
             fun syncRangeNext():Boolean{
@@ -189,7 +190,11 @@ internal object DesktopAudioTrackOutput {
                 if(existing!=null&&existing.offer!=desired){
                     if(!clearRangeNext())return false
                 }
-                if(desired==null){attempted=null;return true}
+                if(desired==null){
+                    attempted=null
+                    PreloadStatus.publish(PreloadReport("Waiting for eligible online next track."))
+                    return true
+                }
                 val candidate=rangeCandidate
                 if(candidate!=null){
                     if(prepared!=null){
@@ -204,6 +209,7 @@ internal object DesktopAudioTrackOutput {
                     if(candidate.length==0L)return true
                     if(candidate.length<0||!candidate.owner.active()){
                         if(!clearRangeNext())return false
+                        PreloadStatus.publish(PreloadReport("Online preload skipped; normal next-track playback."))
                         return true
                     }
                     val length=NativeMixerTransport.adoptNextRangeFlac(generation,candidate.handle)
@@ -212,6 +218,7 @@ internal object DesktopAudioTrackOutput {
                         return true
                     }
                     prepared=Prepared(desired,length,0)
+                    PreloadStatus.publish(PreloadReport("Online next decoder ready for gapless handoff."))
                     return true
                 }
                 if(attempted==desired)return true
@@ -223,10 +230,12 @@ internal object DesktopAudioTrackOutput {
                 if(!group.adopt(owner)){retire(owner);return !cancelled()}
                 val pending=RangeCandidate(desired,owner)
                 rangeCandidate=pending
+                PreloadStatus.publish(PreloadReport(if(desired.fullPreload)
+                    "Preparing online next track; bounded RAM preload." else "Preparing online gapless head."))
                 worker.execute{
                     try{
                         if(pending.discarded||!owner.active())return@execute
-                        val stream=HttpRangeSession.openPreload(url,owner,full=true)?:return@execute
+                        val stream=HttpRangeSession.openPreload(url,owner,full=desired.fullPreload)?:return@execute
                         pending.handle=stream.handle
                         // A slow next source must not stall the current renderer.
                         if(!pending.discarded&&owner.active()&&stream.warmHead()){
@@ -315,6 +324,7 @@ internal object DesktopAudioTrackOutput {
                             // Release the previous HTTP session only after the
                             // Rust mixer commits its next generation.
                             retire(retired)
+                            PreloadStatus.publish(PreloadReport("Online next decoder adopted by shared mixer."))
                         }
                         sourceDuration=length;generation=g;currentUri=offer.uri;prepared=null;attempted=null
                     }
@@ -434,6 +444,7 @@ internal object DesktopAudioTrackOutput {
                 if(h>0)runCatching{NativeMixerTransport.discardNextRangeFlac(h)}
             }
             owners?.close()
+            if(owners!=null)PreloadStatus.publish(PreloadReport("Online next-track preparation stopped."))
             prepareWorker?.shutdown()
             cleanupWorker?.shutdown()
             AudioTrackStatus.publish(AudioTrackStats());AudioOutputStatus.sinkInput(null)

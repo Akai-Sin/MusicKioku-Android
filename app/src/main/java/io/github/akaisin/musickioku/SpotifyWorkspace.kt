@@ -94,6 +94,9 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
             title = track.title,
             canMixArtist = track.artistId != null || !track.artistNames.firstOrNull().isNullOrBlank(),
             canMixAlbum = track.albumId != null,
+            canMixSimilar = true,
+            canMixHome = true,
+            description = "Spotify search and artist releases; Smart mix also uses your liked songs. Not Spotify Radio.",
             load = { mode -> ProviderMixCatalog.spotify(account, track, mode)?.map {
                 ProviderMixResult(it.title, it.artists, it.url)
             } },

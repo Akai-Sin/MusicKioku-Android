@@ -23,6 +23,30 @@ internal object ProviderMixPools {
         val generic=if(provider==MixProvider.YOUTUBE)"$tag songs" else "$tag mix"
         return Plan(listOf(query(tailored),query(generic)).distinct(),false,35)
     }
+    /** Available subset of the desktop Spotify Similar/Smart pools.
+     * Preserve desktop ordering (liked, artist, search) and result limits.
+     * The official OAuth adapter does not provide seeded stations or Home.
+     */
+    data class SpotifyDiscovery(val query:String,val includeLiked:Boolean,val limit:Int)
+    fun spotifyDiscovery(seed:ProviderMixTrack,mode:String):SpotifyDiscovery?{
+        if(!validId(MixProvider.SPOTIFY,seed.id)||seed.title.isBlank())return null
+        if(mode!="similar"&&mode!="ai")return null
+        val artist=seed.artists.firstOrNull()?.trim().orEmpty()
+        val term=if(artist.isNotBlank())artist else seed.title.trim()
+        val suffix=if(artist.isNotBlank())" radio" else " mix"
+        return SpotifyDiscovery(term.take(200-suffix.length)+suffix,mode=="ai",if(mode=="ai")35 else 30)
+    }
+    fun <T> spotifyDiscoveryPools(plan:SpotifyDiscovery,liked:()->List<T>,
+        artist:()->List<T>,search:(String)->List<T>):List<List<T>>{
+        require(plan.limit in listOf(30,35)&&plan.query.length in 1..200)
+        val pools=mutableListOf<List<T>>()
+        // Liked tracks are requested only for an explicitly selected Smart mix.
+        // Stop on API failures; do not silently continue after a rate limit.
+        if(plan.includeLiked)pools+=liked().take(20)
+        pools+=artist().take(100)
+        pools+=search(plan.query).take(10)
+        return pools
+    }
     fun validId(provider:MixProvider,id:String)=when(provider){
         MixProvider.YOUTUBE->id.matches(Regex("[A-Za-z0-9_-]{11}"))
         MixProvider.SPOTIFY->id.matches(Regex("[A-Za-z0-9]{22}"))

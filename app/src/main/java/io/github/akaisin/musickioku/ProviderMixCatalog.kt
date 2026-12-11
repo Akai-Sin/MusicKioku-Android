@@ -66,6 +66,7 @@ internal object ProviderMixCatalog {
     fun spotify(account:SpotifyAccount,seed:SpotifyTrack,mode:String):List<SpotifyTrack>?{
         if (!ProviderMixPools.validId(MixProvider.SPOTIFY, seed.id) || seed.title.isBlank()) return null
         if (mode == "artist" || mode == "album") return spotifyBrowseMix(account, seed, mode)
+        if (mode == "similar" || mode == "ai") return spotifyDiscoveryMix(account, seed, mode)
         val found=LinkedHashMap<String,SpotifyTrack>()
         fun convert(t:SpotifyTrack)=ProviderMixTrack(t.id,t.title,t.artistNames,t.album)
         val chosen=collect(MixProvider.SPOTIFY,convert(seed),mode){q->
@@ -73,6 +74,24 @@ internal object ProviderMixCatalog {
         }?:return null
         return chosen.map{found[it]?:return null}
     }
+
+    private fun spotifyDiscoveryMix(account:SpotifyAccount,seed:SpotifyTrack,mode:String):List<SpotifyTrack>? =
+        synchronized(account){
+            val plan=ProviderMixPools.spotifyDiscovery(
+                ProviderMixTrack(seed.id,seed.title,seed.artistNames,seed.album),mode)?:return@synchronized null
+            // Keep the same account for every pool; existing synchronized API
+            // methods are reentrant. No new scope or private web endpoint.
+            val pools=ProviderMixPools.spotifyDiscoveryPools(plan,
+                liked={account.liked()},
+                artist={seed.artistId?.let{account.latestArtistAlbum(it)}
+                    ?.let{account.albumTracks(it)}.orEmpty()},
+                search={account.search(it)})
+                .map{pool->pool.filter{SpotifyParser.validId(it.id)&&it.id!=seed.id&&it.title.isNotBlank()}}
+            val byId=pools.asSequence().flatten().distinctBy{it.id}.associateBy{it.id}
+            fun native(t:SpotifyTrack)=NativeQueueMix.Track(t.id,t.title,t.artistNames.firstOrNull().orEmpty())
+            NativeQueueMix.order(native(seed),pools.map{it.map(::native)},false,plan.limit)
+                ?.map{byId[it.id]?:return@synchronized null}
+        }
 
     private fun spotifyBrowseMix(account: SpotifyAccount, seed: SpotifyTrack, mode: String): List<SpotifyTrack>? {
         val pools = mutableListOf<List<SpotifyTrack>>()

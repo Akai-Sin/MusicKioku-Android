@@ -26,5 +26,28 @@ fun main(){
     check(p.collect(s,seed,"artist"){error("invalid provider seed must not search")}==null)
     check(p.collect(y,seed,"ai"){error("unsupported must not search")}==null)
     check(runCatching{p.collect(y,seed,"mood:Focus"){error("HTTP 429")}}.isFailure)
-    println("Provider mix query, artist identity, pool boundary and failure checks passed")
+    val spotifySeed=seed.copy(id="1234567890123456789012")
+    val similar=p.spotifyDiscovery(spotifySeed,"similar")!!
+    val smart=p.spotifyDiscovery(spotifySeed,"ai")!!
+    check(similar==ProviderMixPools.SpotifyDiscovery("Artist, Inc. radio",false,30))
+    check(smart==ProviderMixPools.SpotifyDiscovery("Artist, Inc. radio",true,35))
+    check(p.spotifyDiscovery(seed,"similar")==null)
+    check(p.spotifyDiscovery(spotifySeed,"album")==null)
+    val noArtist=spotifySeed.copy(artists=emptyList(),title="X".repeat(500))
+    val long=p.spotifyDiscovery(noArtist,"similar")!!
+    check(long.query.length==200&&long.query.endsWith(" mix"))
+    val trace=mutableListOf<String>()
+    check(p.spotifyDiscoveryPools(similar,{error("Similar must not read likes")},
+        {trace+="artist";listOf(1)},{q->trace+=q;listOf(2)})==listOf(listOf(1),listOf(2)))
+    check(trace==listOf("artist",similar.query))
+    trace.clear()
+    check(p.spotifyDiscoveryPools(smart,{trace+="liked";(1..40).toList()},
+        {trace+="artist";(1..150).toList()},{trace+="search";(1..20).toList()})
+        .map{it.size}==listOf(20,100,10))
+    check(trace==listOf("liked","artist","search"))
+    trace.clear()
+    check(runCatching{p.spotifyDiscoveryPools(smart,{error("HTTP 429")},
+        {trace+="artist";listOf(1)},{trace+="search";listOf(2)})}.isFailure)
+    check(trace.isEmpty())
+    println("Provider mix query, artist identity, Spotify discovery and failure checks passed")
 }

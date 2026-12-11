@@ -23,6 +23,7 @@ internal fun ProviderMixDialog(
     load: (String) -> List<ProviderMixResult>?,
     onOpen: (String) -> Unit,
     onDismiss: () -> Unit,
+    description: String? = null,
 ) {
     var mode by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -56,6 +57,7 @@ internal fun ProviderMixDialog(
         text = {
             when {
                 mode == null -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    description?.let { note -> item { Text(note,style=MaterialTheme.typography.bodySmall) } }
                     if (canMixSimilar) item { TextButton(onClick = { choose("similar") }) { Text("Similar tracks") } }
                     if (canMixHome) item { TextButton(onClick = { choose("ai") }) { Text("Smart mix") } }
                     item { TextButton(enabled = canMixArtist, onClick = { choose("artist") }) { Text("Artist mix") } }

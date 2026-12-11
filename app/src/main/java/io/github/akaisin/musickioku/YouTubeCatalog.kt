@@ -6,7 +6,7 @@ import java.net.URL
 import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 
-/** Unauthenticated metadata search. No cookie import, account impersonation, or stream resolution. */
+/** Guest catalog and radio metadata over the existing YouTube Music client. */
 class YouTubeCatalog {
     private data class Config(val version: String, val visitor: String, val expiresAt: Long)
     private var config: Config? = null
@@ -16,15 +16,40 @@ class YouTubeCatalog {
     fun search(query: String): List<CatalogTrack> {
         val q = query.trim()
         require(q.length in 1..200) { "Search must contain 1–200 characters." }
+        val body = JSONObject().put("query", q)
+            .put("params", "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D")
+        return CatalogParser.parse(call("search", body))
+    }
+
+    @Synchronized
+    internal fun radio(seedId: String): List<CatalogTrack> {
+        require(ProviderMixPools.validId(MixProvider.YOUTUBE, seedId))
+        fun body() = JSONObject().put("enablePersistentPlaylistPanel", true).put("isAudioOnly", true)
+        val first = body().put("playlistId", "RDAMVM$seedId").put("params", "wAEB8gECeAE%3D")
+            .put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        var page = CatalogParser.radioPage(call("next", first), continuation = false)
+        val items = page.items.toMutableList()
+        val seen = HashSet<String>()
+        repeat(3) {
+            val token = page.continuation ?: return CatalogParser.radioTracks(items, seedId)
+            if (CatalogParser.radioTracks(items, seedId).size == 50 || !seen.add(token)) {
+                return CatalogParser.radioTracks(items, seedId)
+            }
+            page = CatalogParser.radioPage(call("next", body().put("continuation", token)), continuation = true)
+            if (page.items.isEmpty()) return CatalogParser.radioTracks(items, seedId)
+            items += page.items
+        }
+        return CatalogParser.radioTracks(items, seedId)
+    }
+
+    private fun call(method: String, body: JSONObject): JSONObject {
         val cfg = config?.takeIf { it.expiresAt > android.os.SystemClock.elapsedRealtime() } ?: getConfig()
         val locale = Locale.getDefault()
         val client = JSONObject().put("clientName", "WEB_REMIX").put("clientVersion", cfg.version)
             .put("hl", locale.language.ifBlank { "en" }).put("gl", locale.country.ifBlank { "US" })
         if (cfg.visitor.isNotBlank()) client.put("visitorData", cfg.visitor)
-        val body = JSONObject().put("query", q)
-            .put("params", "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D")
-            .put("context", JSONObject().put("client", client).put("request", JSONObject().put("useSsl", true)))
-        val c = open("$origin/youtubei/v1/search?prettyPrint=false")
+        body.put("context", JSONObject().put("client", client).put("request", JSONObject().put("useSsl", true)))
+        val c = open("$origin/youtubei/v1/$method?prettyPrint=false")
         try {
             c.requestMethod = "POST"
             c.doOutput = true
@@ -35,7 +60,7 @@ class YouTubeCatalog {
             c.setRequestProperty("X-YouTube-Client-Version", cfg.version)
             if (cfg.visitor.isNotBlank()) c.setRequestProperty("X-Goog-Visitor-Id", cfg.visitor)
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            return CatalogParser.parse(JSONObject(read(c, 2_097_152)))
+            return JSONObject(read(c, 2_097_152))
         } finally { c.disconnect() }
     }
 
@@ -62,7 +87,7 @@ class YouTubeCatalog {
         val code = c.responseCode
         if (code !in 200..299) {
             if (code == 403 || code == 429) config = null
-            error("YouTube Music search unavailable (HTTP $code). Use the official service.")
+            error("YouTube Music metadata unavailable (HTTP $code). Use the official service.")
         }
         return c.inputStream.use { input ->
             val out = ByteArrayOutputStream()
@@ -70,7 +95,7 @@ class YouTubeCatalog {
             while (true) {
                 val n = input.read(buf)
                 if (n < 0) break
-                require(out.size() + n <= limit) { "Search response exceeds size limit." }
+                require(out.size() + n <= limit) { "Metadata response exceeds size limit." }
                 out.write(buf, 0, n)
             }
             out.toByteArray().toString(Charsets.UTF_8)

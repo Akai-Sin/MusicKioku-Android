@@ -148,3 +148,7 @@ CI 48862301938 passed local mix integration. Port the desktop Artist search and 
 ### Phase 4 — provider mix in the catalog
 
 [Android APK #80](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48865466214) passed the bounded provider search pools at `d56a6b6`. YouTube Music and Spotify catalog tracks now expose the supported Artist, Mood and Genre modes. The user selects a mode before network requests run on a worker. The dialog presents desktop-ordered results and opens tracks in their official service. It leaves the Android playback queue untouched. Broader pool discovery and authorized native playback remain open. Provider policy tests passed locally, and the Android build is pending CI.
+
+### Phase 4 — guest YouTube radio
+
+[Android APK #81](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48878547921) passed the catalog mix UI at `9114399`. The Android guest catalog uses the pinned desktop `src/ytm.rs` radio request and playlist panel shapes (blob `2e9410df800e0d75b6d86a0ddfbec117a8f3a424`). Similar opens the radio results in provider order. YouTube Mood/Genre adds radio after the search pools before desktop Rust ordering. The guest path caps each request, follows at most three distinct continuation tokens, prefers songs to videos and excludes the seed. Signed-in radio, artist-page/album/home/playlist discovery, and native playback authorization remain open. The Android build and live provider behavior remain unverified for this change.

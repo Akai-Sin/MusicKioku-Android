@@ -17,6 +17,7 @@ internal data class ProviderMixResult(val title: String, val byline: String, val
 internal fun ProviderMixDialog(
     title: String,
     canMixArtist: Boolean,
+    canMixSimilar: Boolean = false,
     load: (String) -> List<ProviderMixResult>?,
     onOpen: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -53,6 +54,7 @@ internal fun ProviderMixDialog(
         text = {
             when {
                 mode == null -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    if (canMixSimilar) item { TextButton(onClick = { choose("similar") }) { Text("Similar tracks") } }
                     item { TextButton(enabled = canMixArtist, onClick = { choose("artist") }) { Text("Artist mix") } }
                     item { Text("Mood", style = MaterialTheme.typography.titleSmall) }
                     items(ProviderMixPools.moods) { label ->

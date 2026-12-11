@@ -89,6 +89,7 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
         ProviderMixDialog(
             title = track.title,
             canMixArtist = !track.artistNames.firstOrNull().isNullOrBlank(),
+            canMixSimilar = true,
             load = { mode -> ProviderMixCatalog.youtube(catalog, track, mode)?.map {
                 ProviderMixResult(it.title, it.artist, it.officialUrl)
             } },

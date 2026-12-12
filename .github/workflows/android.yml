@@ -40,6 +40,13 @@ jobs:
           : "${ANDROID_HOME:?Android SDK path not set}"
           sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Install Clang for Android QuickJS bindings
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 libclang-18-dev
+          test -r /usr/lib/llvm-18/lib/libclang.so
+          echo "LIBCLANG_PATH=/usr/lib/llvm-18/lib" >> "$GITHUB_ENV"
       - name: Install Rust Android toolchain
         run: |
           rustup toolchain install stable --profile minimal

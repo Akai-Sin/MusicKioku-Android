@@ -26,5 +26,10 @@ rodio = { version = "=0.22.2", default-features = false, features = ["symphonia-
 serde = { version = "=1.0.228", features = ["derive"] }
 egui = { version = "=0.37.0", default-features = false }
 
+# rquickjs-sys 0.14.0 has no bundled Android bindings.
+# Keep desktop/host tests on the existing engine configuration.
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { version = "=0.14.0", default-features = false, features = ["bindgen"] }
+
 [dev-dependencies]
 ogg = "=0.9.2"

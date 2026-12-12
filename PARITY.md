@@ -95,3 +95,5 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 | YouTube OAuth authorization | Explicit Google Identity Services read-only consent and memory-only token; account playlists, liked videos and playlist items have explicit paging ([CI #93 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48929598955), `11686d3`) | Registered Android OAuth signing identity, live consent and provider validation, full Music library parity |
 
 | Provider mix refresh preview | Explicit same-mode metadata refresh/retry, generation-checked and last successful results retained on failure; CI pending | Actual provider queue replacement, autoplay, signed-in recommendation parity and device validation |
+
+| Provider source resolver — local branch | Explicit provider ID to current authorized library file/declared direct media binding; Source chooser and existing playback pipeline (CI pending) | Desktop saved-download index, approved extension resolver, automatic queue source resolution, device tests; no raw catalog stream extraction |

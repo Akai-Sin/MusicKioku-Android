@@ -92,6 +92,15 @@ class Library(context: Context) {
         prefs.edit().putString("playlists", array.toString()).apply()
     }
 
+    internal fun providerSource(key:ProviderSourceKey):String? =
+        prefs.getString("provider-source:${key.value}",null)
+    internal fun setProviderSource(key:ProviderSourceKey,uri:String?){
+        val edit=prefs.edit()
+        if(uri==null)edit.remove("provider-source:${key.value}")
+        else edit.putString("provider-source:${key.value}",uri)
+        edit.apply()
+    }
+
     fun themeId(): String = prefs.getString("theme", "classic") ?: "classic"
     fun saveTheme(id: String) { prefs.edit().putString("theme", id).apply() }
     fun lyrics(id: String): String = prefs.getString("lrc:$id", "") ?: ""

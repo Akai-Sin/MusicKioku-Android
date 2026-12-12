@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
+internal fun SpotifyWorkspace(account: SpotifyAccount, page: String,onSource:(ProviderSourceRequest)->Unit) {
     val status by account.status.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -83,6 +83,9 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
                     }
                     TextButton(onClick={open(Uri.parse(track.url))}){Text("Open")}
                     TextButton(enabled = !busy, onClick = { mixSeed = track }) { Text("Mix") }
+                    TextButton(enabled=!busy,onClick={
+                        ProviderSourceKey.of("Spotify",track.id)?.let{onSource(ProviderSourceRequest(it,track.title,track.artists))}
+                    }){Text("Source")}
                 }
             }
         }

@@ -104,6 +104,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
     val latestPlayer by rememberUpdatedState(player)
     var search by remember { mutableStateOf("") }
     var addUrl by remember { mutableStateOf(false) }
+    var providerSource by remember { mutableStateOf<ProviderSourceRequest?>(null) }
     var showInfo by remember { mutableStateOf(false) }
     var url by remember { mutableStateOf("") }
     var urlTitle by remember { mutableStateOf("") }
@@ -354,7 +355,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                 }
                                 "Playlists" -> {
                                     if (workspace != "Local") {
-                                        key(workspace,page){OnlineWorkspace(workspace,page,spotify)}
+                                        key(workspace,page){OnlineWorkspace(workspace,page,spotify,onSource={providerSource=it})}
                                     } else {
                                         val playlist = playlists.firstOrNull { it.id == playlistId }
                                         if (playlist == null) {
@@ -482,7 +483,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                 else -> {
                                     Heading(if(workspace=="Local") page else "$workspace $page")
                                     if(workspace!="Local") {
-                                        key(workspace, page) { OnlineWorkspace(workspace, page, spotify) }
+                                        key(workspace, page) { OnlineWorkspace(workspace, page, spotify,onSource={providerSource=it}) }
                                     } else {
                                         OutlinedTextField(search,{search=it},placeholder={Text("Search songs, artists, albums")},singleLine=true,modifier=Modifier.fillMaxWidth())
                                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){ TextButton(onClick={audioPicker.launch(arrayOf("audio/*"))}){Text("+ Import audio")};TextButton(onClick={addUrl=true}){Text("+ HTTPS audio")}}
@@ -611,6 +612,20 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
             dismissButton = { TextButton(onClick = { lyricConsent = false; lookupSong = null }) { Text("Cancel") } }
         )
         if(showInfo) AlertDialog(onDismissRequest={showInfo=false},title={Text("Song Info")},text={Column(Modifier.heightIn(max=480.dp).verticalScroll(rememberScrollState())) { Text(title);Text(streamInfo,color=Muted);AudioOutputSummary();Text("Buffered position: ${formatTime(buffer)} / ${formatTime(duration)}");if(duration>0){val buffered=(buffer.toFloat()/duration).coerceIn(0f,1f);LinearProgressIndicator(progress={buffered},modifier=Modifier.fillMaxWidth().padding(vertical=8.dp));Text("${(buffered*100).toInt()}% of track buffered",color=Muted)};Text("Reported media format is not proof of bit-perfect hardware output.",color=Muted) }},confirmButton={TextButton(onClick={showInfo=false}){Text("Close")}})
+        providerSource?.let{request->
+            var bound by remember(request.key){mutableStateOf(store.providerSource(request.key))}
+            ProviderSourceDialog(request,library,bound,player!=null,
+                onPlay={song->
+                    val current=ProviderSourceResolver.resolve(song.uri,library,Song::uri,Song::mimeType)
+                    if(current!=null&&player!=null){
+                        store.setProviderSource(request.key,current.uri)
+                        providerSource=null
+                        play(listOf(current),0)
+                    }
+                },
+                onForget={store.setProviderSource(request.key,null);bound=null},
+                onDismiss={providerSource=null})
+        }
         if(addUrl) AlertDialog(
             onDismissRequest={closeUrlDialog()},
             title={Text("Add direct audio URL")},

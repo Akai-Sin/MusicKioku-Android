@@ -18,8 +18,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
-    if (provider == "Spotify") { SpotifyWorkspace(spotify, page); return }
+internal fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount,
+    onSource:(ProviderSourceRequest)->Unit) {
+    if (provider == "Spotify") { SpotifyWorkspace(spotify, page,onSource); return }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val catalog = remember { YouTubeCatalog() }
@@ -38,6 +39,9 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     fun open(url: Uri) {
         try { context.startActivity(Intent(Intent.ACTION_VIEW, url)) }
         catch (_: Exception) { failure = "No browser or compatible app is available." }
+    }
+    fun source(track:CatalogTrack){
+        ProviderSourceKey.of("YouTube",track.id)?.let{onSource(ProviderSourceRequest(it,track.title,track.artist))}
     }
     fun externalSearch(q: String) {
         if (provider == "YouTube") open(Uri.parse("https://music.youtube.com/search").buildUpon().appendQueryParameter("q",q).build())
@@ -117,12 +121,13 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
                         item { Text(shelf.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 10.dp)) }
                         items(shelf.tracks) { track ->
                             YouTubeCatalogRow(track.title, listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · "),
-                                { open(Uri.parse(track.officialUrl)) }, { mixSeed = track })
+                                { open(Uri.parse(track.officialUrl)) }, { mixSeed = track },onSource={source(track)})
                         }
                         items(shelf.cards) { card ->
                             YouTubeCatalogRow(card.title, card.subtitle, { open(Uri.parse(card.url)) },
                                 card.track?.let { track -> { mixSeed = track } },
-                                onBrowse=card.guestPlaylistId?.let { { playlistCard=card } })
+                                onBrowse=card.guestPlaylistId?.let { { playlistCard=card } },
+                                onSource=card.track?.let{track->{source(track)}})
                         }
                     }
                     val next = feed.continuation
@@ -137,7 +142,7 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                 items(results,key={it.id}){ track ->
                     YouTubeCatalogRow(track.title, listOf(track.artist, track.album).filter(String::isNotBlank).joinToString(" · "),
-                        { open(Uri.parse(track.officialUrl)) }, { mixSeed = track })
+                        { open(Uri.parse(track.officialUrl)) }, { mixSeed = track },onSource={source(track)})
                 }
             }
         }
@@ -174,7 +179,7 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
 
 @Composable
 private fun YouTubeCatalogRow(title: String, subtitle: String, onOpen: () -> Unit,
-    onMix: (() -> Unit)?, onBrowse:(()->Unit)?=null) {
+    onMix: (() -> Unit)?, onBrowse:(()->Unit)?=null,onSource:(()->Unit)?=null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, fontWeight = FontWeight.SemiBold)
@@ -183,5 +188,6 @@ private fun YouTubeCatalogRow(title: String, subtitle: String, onOpen: () -> Uni
         TextButton(onClick = onOpen) { Text("Open") }
         if(onBrowse!=null)TextButton(onClick=onBrowse){Text("Tracks")}
         if (onMix != null) TextButton(onClick = onMix) { Text("Mix") }
+        if (onSource != null) TextButton(onClick = onSource) { Text("Source") }
     }
 }

@@ -4,6 +4,7 @@
 //! A VM is fresh for each invocation. This is not an OS security boundary.
 use rquickjs::{Context, Runtime};
 use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 const HEAP_LIMIT: usize = 16 * 1024 * 1024;
 const STACK_LIMIT: usize = 256 * 1024;
@@ -17,6 +18,7 @@ pub(crate) enum VmError {
     Init,
     Execution,
     Deadline,
+    Cancelled,
     ResultTooLarge,
 }
 
@@ -83,20 +85,27 @@ const REGISTRATION_PRELUDE: &str = r#"
 const MAX_REGISTRATION_SCRIPT: usize = 256 * 1024;
 
 fn run_hook_result(script: &[u8], budget: Duration, invoke: bool) -> Result<String, VmError> {
+    run_hook_controlled(script, budget, invoke, Arc::new(AtomicBool::new(false)))
+}
+
+fn run_hook_controlled(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>) -> Result<String, VmError> {
     if script.is_empty() || script.len() > MAX_REGISTRATION_SCRIPT ||
         budget.is_zero() || budget > MAX_TIME { return Err(VmError::InvalidInput); }
     let source = std::str::from_utf8(script).map_err(|_| VmError::InvalidInput)?;
+    if abort.load(Ordering::Acquire) { return Err(VmError::Cancelled); }
     let start = Instant::now();
     let runtime = Runtime::new().map_err(|_| VmError::Init)?;
     runtime.set_memory_limit(HEAP_LIMIT);
     runtime.set_max_stack_size(STACK_LIMIT);
-    runtime.set_interrupt_handler(Some(Box::new(move || start.elapsed() >= budget)));
+    let signal = Arc::clone(&abort);
+    runtime.set_interrupt_handler(Some(Box::new(move || signal.load(Ordering::Acquire) || start.elapsed() >= budget)));
     let context = Context::full(&runtime).map_err(|_| VmError::Init)?;
     let result = context.with(|ctx| -> rquickjs::Result<String> {
         let check: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
         ctx.eval::<(), _>(source)?;
         check.call((invoke,))
     });
+    if abort.load(Ordering::Acquire) { return Err(VmError::Cancelled); }
     if start.elapsed() >= budget { return Err(VmError::Deadline); }
     let value = result.map_err(|_| VmError::Execution)?;
     if value.len() > RESULT_LIMIT { return Err(VmError::ResultTooLarge); }
@@ -111,19 +120,80 @@ fn check_registration(script: &[u8], budget: Duration) -> Result<bool, VmError> 
     run_hook_check(script, budget, false)
 }
 
+// One outstanding native job, including before its worker thread starts.
+// Never hold the registry lock while evaluating JS. Monotonic tokens prevent
+// delayed cancellation/cleanup from touching a later job.
+struct JobRegistry {
+    next: i64,
+    active: Option<(i64, Arc<AtomicBool>)>,
+}
+impl JobRegistry {
+    const fn new() -> Self { Self { next: 0, active: None } }
+    fn begin(&mut self) -> Option<i64> {
+        if self.active.is_some() { return None; }
+        self.next = self.next.checked_add(1)?;
+        self.active = Some((self.next, Arc::new(AtomicBool::new(false))));
+        Some(self.next)
+    }
+    fn signal(&self, token: i64) -> Option<Arc<AtomicBool>> {
+        self.active.as_ref().filter(|(id, _)| *id == token).map(|(_, flag)| Arc::clone(flag))
+    }
+    fn cancel(&self, token: i64) -> bool {
+        if let Some(flag) = self.signal(token) {
+            flag.store(true, Ordering::Release);
+            true
+        } else { false }
+    }
+    fn finish(&mut self, token: i64) -> bool {
+        if self.active.as_ref().is_some_and(|(id, _)| *id == token) {
+            self.active = None;
+            true
+        } else { false }
+    }
+}
+#[cfg(target_os = "android")]
+static JOBS: Mutex<JobRegistry> = Mutex::new(JobRegistry::new());
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeBeginJob(
+    _env: jni::JNIEnv, _this: jni::objects::JObject,
+) -> jni::sys::jlong {
+    JOBS.lock().ok().and_then(|mut jobs| jobs.begin()).unwrap_or(0)
+}
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeCancelJob(
+    _env: jni::JNIEnv, _this: jni::objects::JObject, token: jni::sys::jlong,
+) {
+    if let Ok(jobs) = JOBS.lock() { jobs.cancel(token); }
+}
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeFinishJob(
+    _env: jni::JNIEnv, _this: jni::objects::JObject, token: jni::sys::jlong,
+) {
+    if let Ok(mut jobs) = JOBS.lock() { jobs.finish(token); }
+}
+#[cfg(target_os = "android")]
+fn job_signal(token: i64) -> Option<Arc<AtomicBool>> {
+    JOBS.lock().ok()?.signal(token)
+}
+
 // Only called by the isolated service after its IPC and permission checks.
 // Only synthetic hook arguments and bounded diagnostic results; no host calls or job queue draining.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeCheckRegistration(
     env: jni::JNIEnv, _this: jni::objects::JObject, script: jni::objects::JByteArray,
-    invoke: jni::sys::jboolean,
+    invoke: jni::sys::jboolean, token: jni::sys::jlong,
 ) -> jni::sys::jboolean {
     let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let len = env.get_array_length(&script).ok()? as usize;
         if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) { return None; }
         let bytes = env.convert_byte_array(&script).ok()?;
-        Some(run_hook_check(&bytes, MAX_TIME, invoke != 0) == Ok(true))
+        let abort = job_signal(token)?;
+        Some(run_hook_controlled(&bytes, MAX_TIME, invoke != 0, abort).is_ok_and(|value| !value.is_empty()))
     })).ok().flatten().unwrap_or(false);
     if ok { jni::sys::JNI_TRUE } else { jni::sys::JNI_FALSE }
 }
@@ -134,12 +204,14 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeDiagnosticResult(
     env: jni::JNIEnv, _this: jni::objects::JObject, script: jni::objects::JByteArray,
+    token: jni::sys::jlong,
 ) -> jni::sys::jbyteArray {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let len = env.get_array_length(&script).ok()? as usize;
         if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) { return None; }
         let bytes = env.convert_byte_array(&script).ok()?;
-        let result = run_hook_result(&bytes, MAX_TIME, true).ok()?;
+        let abort = job_signal(token)?;
+        let result = run_hook_controlled(&bytes, MAX_TIME, true, abort).ok()?;
         if result.is_empty() { return None; }
         Some(env.byte_array_from_slice(result.as_bytes()).ok()?.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut())
@@ -188,6 +260,35 @@ mod tests {
         assert_eq!(run_hook_result(b"myspoti.provide('audio.source',()=>null)", BUDGET, true), Ok("no-result".into()));
         assert_eq!(run_hook_result(b"myspoti.provide('audio.source',()=>({codec:'flac'}))", BUDGET, true),
             Ok(r#"{"codec":"flac"}"#.into()));
+    }
+
+    #[test]
+    fn job_registry_rejects_stale_tokens_and_prestart_cancel() {
+        let mut jobs = JobRegistry::new();
+        let first = jobs.begin().unwrap();
+        assert!(jobs.begin().is_none());
+        assert!(jobs.cancel(first));
+        assert_eq!(run_hook_controlled(b"while(true){}", BUDGET, false, jobs.signal(first).unwrap()), Err(VmError::Cancelled));
+        assert!(jobs.finish(first));
+        let next = jobs.begin().unwrap();
+        assert_ne!(first, next);
+        assert!(!jobs.cancel(first));
+        assert!(!jobs.finish(first));
+        assert!(!jobs.signal(next).unwrap().load(Ordering::Acquire));
+        assert!(jobs.finish(next));
+    }
+
+    #[test]
+    fn running_hook_observes_cancellation_and_next_job_recovers() {
+        let abort = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&abort);
+        let worker = std::thread::spawn(move || {
+            run_hook_controlled(b"myspoti.provide('audio.source',()=>{while(true){}})", MAX_TIME, true, signal)
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        abort.store(true, Ordering::Release);
+        assert_eq!(worker.join().unwrap(), Err(VmError::Cancelled));
+        assert_eq!(run_hook_result(b"myspoti.provide('audio.source',()=>null)", BUDGET, true), Ok("no-result".into()));
     }
 
     #[test]

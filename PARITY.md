@@ -118,4 +118,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Typed extension source result foundation | Offline strict bounded direct FLAC/Opus candidate parser and exact confirmed library match ([CI #109 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48998903919)) | Worker result transport, DNS/redirect/content verification, expiry enforcement, cancellation, host permissions, store and playback integration |
 
-| Bounded diagnostic result transport | Synthetic UTF-8 result up to 64 KiB through correlated IPC, typed host validation, consent recheck, discarded result and client cancellation; CI pending | Native cancellation signal, device validation, actual source integration, expiry/network verification, storage and host API |
+| Bounded diagnostic result transport | Synthetic UTF-8 result up to 64 KiB through correlated IPC, typed host validation, consent recheck, discarded result and client cancellation ([CI #110 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49000652886)) | Native cancellation signal, device validation, actual source integration, expiry/network verification, storage and host API |
+
+| Cooperative native cancellation | Session/UID-owned control messages on separate looper, native monotonic job token and atomic interrupt flag, lifecycle cleanup, stale-reply suppression; CI pending | Android device validation, hard termination and active revocation signaling, storage capability, host API and source integration |

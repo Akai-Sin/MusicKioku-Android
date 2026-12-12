@@ -24,13 +24,19 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal object NativeExtensionProbe {
     private external fun nativeSelfTest():Boolean
-    private external fun nativeCheckRegistration(script:ByteArray,invoke:Boolean):Boolean
-    private external fun nativeDiagnosticResult(script:ByteArray):ByteArray?
-    fun diagnosticResult(script:ByteArray):ByteArray?=if(NativeCore.available)
-        runCatching{nativeDiagnosticResult(script)}.getOrNull()?.takeIf{it.size in 1..ExtensionSourceResult.MAX_RESULT_BYTES}
+    private external fun nativeCheckRegistration(script:ByteArray,invoke:Boolean,token:Long):Boolean
+    private external fun nativeDiagnosticResult(script:ByteArray,token:Long):ByteArray?
+    private external fun nativeBeginJob():Long
+    private external fun nativeCancelJob(token:Long)
+    private external fun nativeFinishJob(token:Long)
+    fun begin():Long=if(NativeCore.available)runCatching{nativeBeginJob()}.getOrDefault(0L) else 0L
+    fun cancel(token:Long){runCatching{nativeCancelJob(token)}}
+    fun finish(token:Long){runCatching{nativeFinishJob(token)}}
+    fun diagnosticResult(script:ByteArray,token:Long):ByteArray?=if(NativeCore.available)
+        runCatching{nativeDiagnosticResult(script,token)}.getOrNull()?.takeIf{it.size in 1..ExtensionSourceResult.MAX_RESULT_BYTES}
         else null
-    fun registration(script:ByteArray,invoke:Boolean):Boolean=NativeCore.available&&
-        runCatching{nativeCheckRegistration(script,invoke)}.getOrDefault(false)
+    fun registration(script:ByteArray,token:Long):Boolean=NativeCore.available&&
+        runCatching{nativeCheckRegistration(script,false,token)}.getOrDefault(false)
     fun run():Boolean=NativeCore.available&&runCatching{nativeSelfTest()}.getOrDefault(false)
 }
 
@@ -39,37 +45,56 @@ internal object NativeExtensionProbe {
 class ExtensionIsolationService:Service(){
     private lateinit var thread:HandlerThread
     private lateinit var receiver:Messenger
+    private val main=Handler(Looper.getMainLooper())
+    private val owner=ExtensionWorkerOwner()
     override fun onCreate(){
         super.onCreate()
         thread=HandlerThread("extension-probe").apply{start()}
-        receiver=Messenger(Handler(thread.looper){message->
-            if(message.what==ExtensionIsolationPolicy.PROBE||message.what==ExtensionWorkerProtocol.REGISTER||
-                message.what==ExtensionWorkerProtocol.INVOKE_TEST){
-                val reply=message.replyTo
-                val fields=message.peekData()
-                val version=fields?.getInt(ExtensionWorkerProtocol.PROTOCOL,-1)?:-1
-                val nonce=fields?.getString(ExtensionWorkerProtocol.NONCE)
-                // The explicit non-exported service is reachable by the app.
-                // Reject old/malformed messages before invoking native code.
-                if(reply!=null&&message.sendingUid>0&&message.sendingUid!=Process.myUid()&&
-                    ExtensionWorkerProtocol.valid(version,nonce)){
-                    val denied=checkSelfPermission(Manifest.permission.INTERNET)==PackageManager.PERMISSION_DENIED
-                    var flags=if(denied)ExtensionIsolationPolicy.INTERNET_DENIED else 0
-                    // Fail closed if the isolated worker unexpectedly has internet permission.
-                    val registration=message.what!=ExtensionIsolationPolicy.PROBE
-                    val invoke=message.what==ExtensionWorkerProtocol.INVOKE_TEST
-                    var diagnostic:ByteArray?=null
-                    val passed=if(!denied)false else if(!registration)NativeExtensionProbe.run() else runCatching{
-                        val script=fields?.getByteArray(ExtensionWorkerProtocol.SCRIPT)
-                        val hash=fields?.getString(ExtensionWorkerProtocol.SCRIPT_SHA)
-                        if(script==null||script.size !in 1..ExtensionExecutionRequest.MAX_IPC_SCRIPT||
-                            ExtensionPackage.digest(script)!=hash)false
-                        else if(invoke){
-                            diagnostic=NativeExtensionProbe.diagnosticResult(script)
-                            diagnostic!=null
-                        }else NativeExtensionProbe.registration(script,false)
-                    }.getOrDefault(false)
-                    if(passed)flags=flags or ExtensionIsolationPolicy.VM_OK
+        // Receive cancellation on main even while native code occupies the worker.
+        receiver=Messenger(Handler(Looper.getMainLooper()){message->
+            runCatching{receive(message)}
+            true
+        })
+    }
+    private fun receive(message:Message){
+        val fields=message.peekData()
+        val version=fields?.getInt(ExtensionWorkerProtocol.PROTOCOL,-1)?:-1
+        val nonce=fields?.getString(ExtensionWorkerProtocol.NONCE)?:return
+        val uid=message.sendingUid
+        if(uid<=0||uid==Process.myUid()||!ExtensionWorkerProtocol.valid(version,nonce))return
+        if(message.what==ExtensionWorkerProtocol.CANCEL){
+            owner.cancel(uid,nonce)?.let(NativeExtensionProbe::cancel)
+            return
+        }
+        val registration=message.what==ExtensionWorkerProtocol.REGISTER
+        val invoke=message.what==ExtensionWorkerProtocol.INVOKE_TEST
+        if(!registration&&!invoke&&message.what!=ExtensionIsolationPolicy.PROBE)return
+        val reply=message.replyTo?:return
+        if(owner.busy())return
+        val denied=checkSelfPermission(Manifest.permission.INTERNET)==PackageManager.PERMISSION_DENIED
+        if(!denied)return
+        val script=if(registration||invoke)fields?.getByteArray(ExtensionWorkerProtocol.SCRIPT) else null
+        val hash=if(registration||invoke)fields?.getString(ExtensionWorkerProtocol.SCRIPT_SHA) else null
+        if((registration||invoke)&&(script==null||script.size !in 1..ExtensionExecutionRequest.MAX_IPC_SCRIPT))return
+        val token=NativeExtensionProbe.begin()
+        if(token<=0)return
+        val job=ExtensionWorkerOwner.Job(uid,nonce,token)
+        if(!owner.begin(job)){NativeExtensionProbe.finish(token);return}
+        val posted=Handler(thread.looper).post{
+            var diagnostic:ByteArray?=null
+            val passed=try{
+                if(!registration&&!invoke)NativeExtensionProbe.run()
+                else if(script==null||ExtensionPackage.digest(script)!=hash)false
+                else if(invoke){
+                    diagnostic=NativeExtensionProbe.diagnosticResult(script,token)
+                    diagnostic!=null
+                }else NativeExtensionProbe.registration(script,token)
+            }catch(_:Exception){false}
+            finally{NativeExtensionProbe.finish(token)}
+            main.post{
+                if(owner.finish(job)){
+                    val flags=ExtensionIsolationPolicy.INTERNET_DENIED or
+                        (if(passed)ExtensionIsolationPolicy.VM_OK else 0)
                     val response=Message.obtain(null,when{
                         invoke->ExtensionWorkerProtocol.INVOKE_TEST_REPLY
                         registration->ExtensionWorkerProtocol.REGISTER_REPLY
@@ -83,11 +108,16 @@ class ExtensionIsolationService:Service(){
                     runCatching{reply.send(response)}
                 }
             }
-            true
-        })
+        }
+        if(!posted){NativeExtensionProbe.finish(token);owner.finish(job)}
     }
     override fun onBind(intent:Intent?):IBinder=receiver.binder
+    override fun onUnbind(intent:Intent?):Boolean{
+        owner.cancelActive()?.let(NativeExtensionProbe::cancel)
+        return super.onUnbind(intent)
+    }
     override fun onDestroy(){
+        owner.cancelActive()?.let(NativeExtensionProbe::cancel)
         thread.quitSafely()
         super.onDestroy()
     }
@@ -137,6 +167,7 @@ internal object ExtensionIsolationProbe {
         registration:ExtensionExecutionRequest?,invoke:Boolean,consent:Consent?):ByteArray?{
         val app=context.applicationContext
         val result=CompletableDeferred<ByteArray?>()
+        var remote:Messenger?=null
         val receiver=Messenger(Handler(Looper.getMainLooper()){message->
             val expected=when{
                 invoke->ExtensionWorkerProtocol.INVOKE_TEST_REPLY
@@ -160,7 +191,7 @@ internal object ExtensionIsolationProbe {
         })
         val connection=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,binder:IBinder){
-                if(result.isCompleted)return
+                if(result.isCompleted||remote!=null)return
                 try{
                     val request=Message.obtain(null,when{
                         invoke->ExtensionWorkerProtocol.INVOKE_TEST
@@ -176,8 +207,10 @@ internal object ExtensionIsolationProbe {
                             putString(ExtensionWorkerProtocol.SCRIPT_SHA,it.scriptSha256)
                         }
                     }
-                    if(consent==null)Messenger(binder).send(request)
-                    else if(!consent.send{Messenger(binder).send(request)})result.complete(null)
+                    val target=Messenger(binder)
+                    remote=target
+                    if(consent==null)target.send(request)
+                    else if(!consent.send{target.send(request)})result.complete(null)
                 }catch(_:Exception){result.complete(null)}
             }
             override fun onServiceDisconnected(name:ComponentName){result.complete(null)}
@@ -191,6 +224,17 @@ internal object ExtensionIsolationProbe {
         return try{withTimeoutOrNull(ExtensionWorkerProtocol.TIMEOUT_MS){result.await()}}
         finally{
             result.cancel()
+            // Same sender and nonce; stale cancellation cannot stop a new job.
+            remote?.let{target->
+                runCatching{
+                    val cancel=Message.obtain(null,ExtensionWorkerProtocol.CANCEL)
+                    cancel.data=Bundle().apply{
+                        putInt(ExtensionWorkerProtocol.PROTOCOL,session.version)
+                        putString(ExtensionWorkerProtocol.NONCE,session.nonce)
+                    }
+                    target.send(cancel)
+                }
+            }
             runCatching{app.unbindService(connection)}
         }
     }

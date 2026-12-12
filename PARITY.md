@@ -78,7 +78,7 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Local queue mix integration | Artist/Album local pools ranked through original Rust algorithm, bounded 30/35 results; guarded Up Next replacement, CI pending | Provider pools, mood/genre/AI mix, refresh and actual device validation |
 
-| Local queue mix refresh | Explicitly repeats the selected local mix using the current track and the same stale-queue checks (CI pending) | Desktop queue/history semantics, provider modes, autoplay and device validation |
+| Local queue mix refresh | Explicitly repeats the selected local mix using the current track and the same stale-queue checks ([CI #95 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48931620413), `7312e84`) | Desktop queue/history semantics, provider modes, autoplay and device validation |
 
 | Provider search pools | Guest YouTube uses radio and validated artist/album pages. The Home feed supplies the song shelves for Smart Mix alongside radio and artist search. OAuth Spotify Artist and Album mixes use authorized album metadata, artist release pages and the existing search scope. Both retain original Rust mix ordering where the desktop does and open results in official services. | Playlist pools, account-specific radio, authorized native playback and refresh; live OAuth and device validation |
 

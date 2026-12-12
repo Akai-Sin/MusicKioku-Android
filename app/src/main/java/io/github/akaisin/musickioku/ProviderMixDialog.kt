@@ -11,8 +11,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class ProviderMixResult(val title: String, val byline: String, val url: String)
-
 @Composable
 internal fun ProviderMixDialog(
     title: String,
@@ -25,30 +23,28 @@ internal fun ProviderMixDialog(
     onDismiss: () -> Unit,
     description: String? = null,
 ) {
-    var mode by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    var results by remember { mutableStateOf<List<ProviderMixResult>?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var session by remember { mutableStateOf(ProviderMixSession()) }
+    val request = session.request
+    val mode = request?.mode
+    val loading = session.loading
+    val results = session.results
+    val error = session.error
 
-    LaunchedEffect(mode) {
-        val selected = mode ?: return@LaunchedEffect
+    LaunchedEffect(request) {
+        val selected = request ?: return@LaunchedEffect
+        if (!session.loading) return@LaunchedEffect
         try {
-            results = withContext(Dispatchers.IO) { load(selected) }
-            if (results == null) error = "This mix is unavailable."
+            val fetched = withContext(Dispatchers.IO) { load(selected.mode) }
+            session = session.finish(selected, fetched)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            error = "The provider could not load this mix."
-        } finally {
-            loading = false
+            session = session.finish(selected, null, "The provider could not load this mix.")
         }
     }
 
     fun choose(next: String) {
-        results = null
-        error = null
-        loading = true
-        mode = next
+        session = session.choose(next)
     }
 
     AlertDialog(
@@ -71,20 +67,25 @@ internal fun ProviderMixDialog(
                         TextButton(onClick = { choose("genre:$label") }) { Text(label) }
                     }
                 }
-                loading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Finding tracks…")
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                error != null -> Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-                results.isNullOrEmpty() -> Text("No matching tracks found.")
-                else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    items(results.orEmpty(), key = { it.url }) { result ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text(result.title)
-                                if (result.byline.isNotBlank()) Text(result.byline, style = MaterialTheme.typography.bodySmall)
+                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (loading) {
+                        Text(if (results == null) "Finding tracks…" else "Refreshing tracks…")
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    if (error != null) {
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                        if (results != null) Text("Showing previous results.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (!loading && error == null && results.isNullOrEmpty()) Text("No matching tracks found.")
+                    if (!results.isNullOrEmpty()) LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                        items(results, key = { it.url }) { result ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(result.title)
+                                    if (result.byline.isNotBlank()) Text(result.byline, style = MaterialTheme.typography.bodySmall)
+                                }
+                                TextButton(onClick = { onOpen(result.url) }) { Text("Open") }
                             }
-                            TextButton(onClick = { onOpen(result.url) }) { Text("Open") }
                         }
                     }
                 }
@@ -92,7 +93,12 @@ internal fun ProviderMixDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text(if (loading) "Cancel" else "Close") } },
         dismissButton = {
-            if (mode != null && !loading) TextButton(onClick = { mode = null }) { Text("Mix options") }
+            if (mode != null && !loading) Row {
+                TextButton(onClick = { session = session.options() }) { Text("Mix options") }
+                TextButton(onClick = { session = session.refresh() }) {
+                    Text(if (error != null) "Retry" else "Refresh")
+                }
+            }
         },
     )
 }

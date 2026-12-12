@@ -90,4 +90,4 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | YouTube authorized account transport | Official read-only Data API adapter and offline request/parser fixtures (CI pending) | Google OAuth registration and consent, account UI and live validation; not full Music-specific library parity |
 
-| YouTube OAuth authorization | Explicit Google Identity Services read-only consent, memory-only token and first-page account preview (CI pending) | Registered Android OAuth signing identity, live consent, paging and playlist items, full Music library parity |
+| YouTube OAuth authorization | Explicit Google Identity Services read-only consent and memory-only token; account playlists, liked videos and playlist items have explicit paging (CI pending) | Registered Android OAuth signing identity, live consent and provider validation, full Music library parity |

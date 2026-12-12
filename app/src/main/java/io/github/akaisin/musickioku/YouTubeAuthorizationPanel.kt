@@ -6,7 +6,7 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -35,9 +35,9 @@ internal fun YouTubeAuthorizationPanel(page:String,onOpen:(String)->Unit){
     var busy by remember{mutableStateOf(false)}
     var resolving by remember{mutableStateOf(false)}
     var failure by remember{mutableStateOf("")}
-    var videos by remember{mutableStateOf<List<YouTubeAccountLibrary.Video>>(emptyList())}
-    var playlists by remember{mutableStateOf<List<YouTubeAccountLibrary.Playlist>>(emptyList())}
-    var loaded by remember{mutableStateOf(false)}
+    var videos by remember{mutableStateOf(YouTubePages<YouTubeAccountLibrary.Video>())}
+    var playlists by remember{mutableStateOf(YouTubePages<YouTubeAccountLibrary.Playlist>())}
+    var selected by remember{mutableStateOf<YouTubeAccountLibrary.Playlist?>(null)}
     DisposableEffect(live){
         live.set(true)
         onDispose{live.set(false)}
@@ -88,7 +88,7 @@ internal fun YouTubeAuthorizationPanel(page:String,onOpen:(String)->Unit){
     }
     fun clearLocal(){
         val old=token
-        token=null;videos=emptyList();playlists=emptyList();loaded=false;failure=""
+        token=null;videos=YouTubePages();playlists=YouTubePages();selected=null;failure=""
         if(old!=null){
             busy=true
             try{
@@ -102,18 +102,32 @@ internal fun YouTubeAuthorizationPanel(page:String,onOpen:(String)->Unit){
             }catch(_:Exception){fail("Local session cleared; Google token cache unavailable.")}
         }
     }
-    fun load(){
+    fun load(refresh:Boolean=false){
         val access=token?:return
         if(busy)return
+        val target=selected
+        val listMode=page=="Playlists" && target==null
+        val currentLoaded=if(listMode)playlists.loaded else videos.loaded
+        val cursor=if(refresh || !currentLoaded)null else if(listMode)playlists.next else videos.next
+        if(!refresh && currentLoaded && cursor==null)return
         busy=true;failure=""
         scope.launch{
             try{
-                if(page=="Playlists"){
-                    val result=withContext(Dispatchers.IO){YouTubeAccountLibrary.playlists(access)}
-                    if(live.get()&&token==access){playlists=result.rows.distinctBy{it.id};loaded=true}
+                if(listMode){
+                    val result=withContext(Dispatchers.IO){YouTubeAccountLibrary.playlists(access,cursor)}
+                    if(live.get()&&token==access){
+                        val base=if(refresh)YouTubePages() else playlists
+                        playlists=base.append(cursor,result.rows,result.next)
+                    }
                 }else{
-                    val result=withContext(Dispatchers.IO){YouTubeAccountLibrary.liked(access)}
-                    if(live.get()&&token==access){videos=result.rows.distinctBy{it.id};loaded=true}
+                    val result=withContext(Dispatchers.IO){
+                        if(target==null)YouTubeAccountLibrary.liked(access,cursor)
+                        else YouTubeAccountLibrary.items(access,target.id,cursor)
+                    }
+                    if(live.get()&&token==access&&selected==target){
+                        val base=if(refresh)YouTubePages() else videos
+                        videos=base.append(cursor,result.rows,result.next)
+                    }
                 }
             }catch(e:CancellationException){throw e}
             catch(_:Exception){if(live.get())failure="YouTube library unavailable. Clear session and reconnect if authorization expired."}
@@ -129,25 +143,46 @@ internal fun YouTubeAuthorizationPanel(page:String,onOpen:(String)->Unit){
     }else{
         Text("Read-only access granted.")
         Row{
-            Button(enabled=!busy,onClick={load()}){Text(if(loaded)"Refresh" else "Load preview")}
+            val loaded=if(page=="Playlists"&&selected==null)playlists.loaded else videos.loaded
+            Button(enabled=!busy,onClick={load(refresh=loaded)}){Text(if(loaded)"Refresh" else "Load")}
             TextButton(enabled=!busy,onClick={clearLocal()}){Text("Clear session")}
         }
-        Text("First page only · up to 50 entries. Clear session removes the local token, not Google consent.",
+        Text("Up to 50 entries per page and 100 pages. Clear session removes the local token, not Google consent.",
             style=MaterialTheme.typography.bodySmall)
-        if(loaded&&videos.isEmpty()&&playlists.isEmpty())Text("No available entries.")
+        val listMode=page=="Playlists"&&selected==null
+        val loaded=if(listMode)playlists.loaded else videos.loaded
+        val isEmpty=if(listMode)playlists.rows.isEmpty() else videos.rows.isEmpty()
+        val previous=if(listMode)playlists.canPrevious else videos.canPrevious
+        val next=if(listMode)playlists.canNext else videos.canNext
+        if(selected!=null){
+            TextButton(enabled=!busy,onClick={selected=null;videos=YouTubePages();failure=""}){Text("All playlists")}
+            Text(selected!!.title,style=MaterialTheme.typography.titleMedium)
+        }
+        if(loaded&&isEmpty)Text("No available entries on this page.")
         LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp)){
-            items(playlists,key={it.id}){item->
+            itemsIndexed(if(listMode)playlists.rows else emptyList()){_,item->
                 Row(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                     Column(Modifier.weight(1f)){Text(item.title);Text(item.owner,style=MaterialTheme.typography.bodySmall)}
+                    TextButton(enabled=!busy,onClick={selected=item;videos=YouTubePages();failure=""}){Text("Videos")}
                     TextButton(onClick={onOpen(item.url)}){Text("Open")}
                 }
             }
-            items(videos,key={it.id}){item->
+            itemsIndexed(if(listMode)emptyList() else videos.rows){_,item->
                 Row(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                     Column(Modifier.weight(1f)){Text(item.title);Text(item.channel,style=MaterialTheme.typography.bodySmall)}
                     TextButton(onClick={onOpen(item.url)}){Text("Open")}
                 }
             }
+        }
+        if(loaded)Row{
+            TextButton(enabled=!busy&&previous,onClick={
+                if(listMode)playlists=playlists.previous() else videos=videos.previous()
+            }){Text("Previous")}
+            TextButton(enabled=!busy&&next,onClick={
+                if(listMode&&playlists.index+1<playlists.pages.size)playlists=playlists.cachedNext()
+                else if(!listMode&&videos.index+1<videos.pages.size)videos=videos.cachedNext()
+                else load()
+            }){Text("Next")}
         }
     }
     if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())

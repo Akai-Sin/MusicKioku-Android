@@ -89,3 +89,6 @@ mod online_manifest;
 mod range_jni;
 
 mod stream_decoder;
+
+// Phase 4: bounded QuickJS engine foundation, not connected to installed extensions.
+mod extension_vm;

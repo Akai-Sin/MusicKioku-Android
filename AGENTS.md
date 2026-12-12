@@ -17,3 +17,8 @@
 - Advance only after that exact push run succeeds. Record the verified SHA, run link and progress in the existing documentation. Include progress updates in the next task commit where possible, and verify CI on any final documentation commit as well.
 - For a failed run, inspect `gh run view <RUN_ID> --log-failed`, make a focused correction, and repeat verification against the newly pushed SHA. Limit automatic fixes to three attempts per task. Stop if CI cannot be verified, required access is missing, a blocker persists, or an architectural decision is needed.
 - Defer physical-device testing and report it as pending. Do not create tags or releases, force-push, rewrite history, or start another phase automatically.
+
+## Project synchronization
+
+- CI Progress Synchronization: after each completed CI run (success or failure), record its exact SHA, run link, verified test results, project progress, remaining issues and next step in `DESKTOP_PORT.md` and `PARITY.md`. Include the completed run's checkpoint in the next task or focused fix commit where possible; do not treat an unverified result as success. Never start another CI while the previous run is unfinished.
+- Project Rules Synchronization: whenever a project rule is added, changed or removed, update the corresponding official repository rules file (`AGENTS.md` here). Do not leave changed rules only in chat.

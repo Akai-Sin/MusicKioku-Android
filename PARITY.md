@@ -100,4 +100,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Extensions package preview | SAF desktop manifest ZIP inspection, bounded intake and path validation ([CI #99 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48946378742)) | Rust QuickJS runtime, permission/consent, verified installer/store, host API, secure persistence and source integration |
 
-| Disabled extension archive installation | Explicitly confirmed private ZIP storage, SHA-256 and manifest revalidation, atomic publish, duplicate ID rejection, verify/remove UI (CI pending) | Publisher trust/signatures, QuickJS sandbox, host permissions, activation, store and authorized source integration |
+| Disabled extension archive installation | Explicitly confirmed private ZIP storage, SHA-256 and manifest revalidation, atomic publish, duplicate ID rejection, verify/remove UI ([CI #100 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48951671705)) | Publisher trust/signatures, QuickJS sandbox, host permissions, activation, store and authorized source integration |
+
+| Rust QuickJS foundation | Pinned desktop engine, fresh bounded host-free VM and Rust fixtures (CI pending) | Android ABI verification, process isolation, permission checks, activation, original host API and extension/source integration |

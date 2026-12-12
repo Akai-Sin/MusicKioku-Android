@@ -17,6 +17,8 @@ roxmltree = "=0.21.1"
 rusty-opus = "=1.0.2"
 symphonia = { version = "=0.5.5", default-features = false, features = ["mkv", "ogg", "aac", "flac", "isomp4"] }
 url = "=2.5.8"
+# Match pinned desktop extension engine; no loader or host APIs enabled here.
+rquickjs = { version = "=0.14.0", default-features = false }
 
 # Use the desktop Source/Tempo API without native playback backends during the port.
 rodio = { version = "=0.22.2", default-features = false, features = ["symphonia-aac", "symphonia-flac", "symphonia-isomp4", "symphonia-mp3"] }

@@ -320,6 +320,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                         item { CrossfadeControls() }
                                     }else item{Text("EQ, DSP and Crossfade are bypassed in Hi-Res mode; saved settings are retained.",color=Muted)}
                                     item { AudioOutputControls() }
+                                    item { ExtensionPreviewPanel() }
                                     item { Text("Rust core: ${if(NativeCore.available) "loaded" else "unavailable — native effects bypassed"}",color=Muted) }
                                     item { Text("YouTube guest metadata search is experimental. Native online playback, native Spotify playback, extensions and lossless routing are not yet available. Local AutoMix is experimental.",color=Muted) }
                                 }

@@ -98,6 +98,7 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
     var themeId by remember { mutableStateOf(store.themeId()) }
     var themeMenu by remember { mutableStateOf(false) }
     var mixMenu by remember { mutableStateOf(false) }
+    var localMixMode by rememberSaveable { mutableStateOf<String?>(null) }
     var mixRunning by remember { mutableStateOf(false) }
     var mixRevision by remember { mutableLongStateOf(0L) }
     val latestPlayer by rememberUpdatedState(player)
@@ -396,9 +397,12 @@ private fun MusicKioku(player: MediaController?, store: Library, spotify: Spotif
                                     Box {
                                         OutlinedButton(onClick={mixMenu=true},enabled=workspace=="Local" && player!=null && queueIndex in queue.indices&&!mixRunning){Text(if(mixRunning)"Mixing…" else "Local mix")}
                                         DropdownMenu(expanded=mixMenu,onDismissRequest={mixMenu=false}) {
-                                            listOf("Artist", "Album", "Shuffle library").forEach { mode ->
-                                                DropdownMenuItem(text={Text(mode)},onClick={
+                                            val modes=listOfNotNull(localMixMode?.let { "Refresh $it" to it }) +
+                                                listOf("Artist", "Album", "Shuffle library").map { it to it }
+                                            modes.forEach { (label,mode) ->
+                                                DropdownMenuItem(text={Text(label)},onClick={
                                                     mixMenu=false
+                                                    localMixMode=mode
                                                     player?.let { p ->
                                                         // Read the live current item; UI polling may be behind.
                                                         val now=p.currentMediaItemIndex

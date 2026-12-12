@@ -82,7 +82,7 @@ const REGISTRATION_PRELUDE: &str = r#"
 "#;
 const MAX_REGISTRATION_SCRIPT: usize = 256 * 1024;
 
-fn run_hook_check(script: &[u8], budget: Duration, invoke: bool) -> Result<bool, VmError> {
+fn run_hook_result(script: &[u8], budget: Duration, invoke: bool) -> Result<String, VmError> {
     if script.is_empty() || script.len() > MAX_REGISTRATION_SCRIPT ||
         budget.is_zero() || budget > MAX_TIME { return Err(VmError::InvalidInput); }
     let source = std::str::from_utf8(script).map_err(|_| VmError::InvalidInput)?;
@@ -100,7 +100,11 @@ fn run_hook_check(script: &[u8], budget: Duration, invoke: bool) -> Result<bool,
     if start.elapsed() >= budget { return Err(VmError::Deadline); }
     let value = result.map_err(|_| VmError::Execution)?;
     if value.len() > RESULT_LIMIT { return Err(VmError::ResultTooLarge); }
-    Ok(!value.is_empty())
+    Ok(value)
+}
+
+fn run_hook_check(script: &[u8], budget: Duration, invoke: bool) -> Result<bool, VmError> {
+    run_hook_result(script, budget, invoke).map(|value| !value.is_empty())
 }
 
 fn check_registration(script: &[u8], budget: Duration) -> Result<bool, VmError> {
@@ -108,7 +112,7 @@ fn check_registration(script: &[u8], budget: Duration) -> Result<bool, VmError> 
 }
 
 // Only called by the isolated service after its IPC and permission checks.
-// Only synthetic hook arguments, boolean IPC results, no host calls or job queue draining.
+// Only synthetic hook arguments and bounded diagnostic results; no host calls or job queue draining.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeCheckRegistration(
@@ -122,6 +126,23 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
         Some(run_hook_check(&bytes, MAX_TIME, invoke != 0) == Ok(true))
     })).ok().flatten().unwrap_or(false);
     if ok { jni::sys::JNI_TRUE } else { jni::sys::JNI_FALSE }
+}
+
+// Bounded UTF-8 result for synthetic invocation only. Null is failure; the
+// literal no-result is distinct from any JSON-serialized object.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeDiagnosticResult(
+    env: jni::JNIEnv, _this: jni::objects::JObject, script: jni::objects::JByteArray,
+) -> jni::sys::jbyteArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let len = env.get_array_length(&script).ok()? as usize;
+        if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) { return None; }
+        let bytes = env.convert_byte_array(&script).ok()?;
+        let result = run_hook_result(&bytes, MAX_TIME, true).ok()?;
+        if result.is_empty() { return None; }
+        Some(env.byte_array_from_slice(result.as_bytes()).ok()?.into_raw())
+    })).ok().flatten().unwrap_or(std::ptr::null_mut())
 }
 
 #[cfg(target_os = "android")]
@@ -161,6 +182,14 @@ mod tests {
         assert!(run_hook_check(b"myspoti.provide('audio.source',()=>{throw Error()})", BUDGET, true).is_err());
         assert!(run_hook_check(b"myspoti.provide('audio.source',async()=>null)", BUDGET, true).is_err());
     }
+    #[test]
+    fn synthetic_transport_distinguishes_missing_and_empty_result() {
+        assert_eq!(run_hook_result(b"void 0", BUDGET, true), Ok(String::new()));
+        assert_eq!(run_hook_result(b"myspoti.provide('audio.source',()=>null)", BUDGET, true), Ok("no-result".into()));
+        assert_eq!(run_hook_result(b"myspoti.provide('audio.source',()=>({codec:'flac'}))", BUDGET, true),
+            Ok(r#"{"codec":"flac"}"#.into()));
+    }
+
     #[test]
     fn invocation_shares_deadline_and_result_bound() {
         assert_eq!(run_hook_check(b"myspoti.provide('audio.source',()=>{while(true){}})", Duration::from_millis(40), true), Err(VmError::Deadline));

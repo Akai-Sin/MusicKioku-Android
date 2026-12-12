@@ -13,6 +13,7 @@ internal object ExtensionWorkerProtocol {
     const val INVOKE_TEST_REPLY=6
     const val SCRIPT="script"
     const val SCRIPT_SHA="scriptSha256"
+    const val RESULT="diagnosticResult"
     private val noncePattern=Regex("[0-9a-f]{32}")
     fun valid(version:Int,nonce:String?):Boolean=
         version==VERSION&&nonce!=null&&noncePattern.matches(nonce)

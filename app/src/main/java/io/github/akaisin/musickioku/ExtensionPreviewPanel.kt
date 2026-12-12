@@ -40,6 +40,8 @@ internal fun ExtensionPreviewPanel(){
     var error by remember{mutableStateOf("")}
     var probeResult by remember{mutableStateOf<String?>(null)}
     var probeJob by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
+    var hookJob by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
+    var activeHookFile by remember{mutableStateOf<String?>(null)}
     var confirmInstall by remember{mutableStateOf(false)}
     var removeEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     fun task(work:suspend ()->Unit){
@@ -100,6 +102,10 @@ internal fun ExtensionPreviewPanel(){
                 probeJob?.cancel()
             }){Text("Cancel")}
         }
+        if(hookJob!=null)TextButton(onClick={
+            activeHookFile?.let{requestStatus=it to "Hook diagnostic cancelled. Result discarded."}
+            hookJob?.cancel()
+        }){Text("Cancel hook test")}
         probeResult?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
@@ -186,17 +192,23 @@ internal fun ExtensionPreviewPanel(){
     registrationEntry?.let{entry->
         val invoke=invokeTest
         AlertDialog(onDismissRequest={registrationEntry=null},title={Text(if(invoke)"Run isolated hook test?" else "Run isolated registration check?")},
-            text={Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, files or account access. Results are discarded; no playback or activation."
+            text={Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, files or account access. The bounded result is validated and discarded; no playback or activation."
                 else "Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")},
             confirmButton={TextButton(enabled=!busy,onClick={
                 registrationEntry=null
-                task{
-                    requestStatus=null
-                    val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke)
-                    requestStatus=entry.fileName to if(ok){
-                        if(invoke)"Synthetic hook test completed. Result discarded; not activated."
-                        else "Audio source hook registered in isolated runtime. Not activated."
-                    }else "Hook check failed, timed out or approval changed. Not activated."
+                if(!busy){
+                    busy=true;error="";requestStatus=null;activeHookFile=entry.fileName
+                    hookJob=scope.launch{
+                        try{
+                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke)
+                            requestStatus=entry.fileName to if(ok){
+                                if(invoke)"Synthetic hook test passed: valid result or no source. Result discarded."
+                                else "Audio source hook registered in isolated runtime. Not activated."
+                            }else "Hook check failed, invalid result, timeout or approval changed. Not activated."
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){requestStatus=entry.fileName to "Hook check failed. Not activated."}
+                        finally{busy=false;hookJob=null;activeHookFile=null}
+                    }
                 }
             }){Text("Run check")}},
             dismissButton={TextButton(onClick={registrationEntry=null}){Text("Cancel")}})

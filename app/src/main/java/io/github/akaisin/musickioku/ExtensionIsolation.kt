@@ -25,6 +25,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal object NativeExtensionProbe {
     private external fun nativeSelfTest():Boolean
     private external fun nativeCheckRegistration(script:ByteArray,invoke:Boolean):Boolean
+    private external fun nativeDiagnosticResult(script:ByteArray):ByteArray?
+    fun diagnosticResult(script:ByteArray):ByteArray?=if(NativeCore.available)
+        runCatching{nativeDiagnosticResult(script)}.getOrNull()?.takeIf{it.size in 1..ExtensionSourceResult.MAX_RESULT_BYTES}
+        else null
     fun registration(script:ByteArray,invoke:Boolean):Boolean=NativeCore.available&&
         runCatching{nativeCheckRegistration(script,invoke)}.getOrDefault(false)
     fun run():Boolean=NativeCore.available&&runCatching{nativeSelfTest()}.getOrDefault(false)
@@ -54,11 +58,16 @@ class ExtensionIsolationService:Service(){
                     // Fail closed if the isolated worker unexpectedly has internet permission.
                     val registration=message.what!=ExtensionIsolationPolicy.PROBE
                     val invoke=message.what==ExtensionWorkerProtocol.INVOKE_TEST
+                    var diagnostic:ByteArray?=null
                     val passed=if(!denied)false else if(!registration)NativeExtensionProbe.run() else runCatching{
                         val script=fields?.getByteArray(ExtensionWorkerProtocol.SCRIPT)
                         val hash=fields?.getString(ExtensionWorkerProtocol.SCRIPT_SHA)
-                        script!=null&&script.size in 1..ExtensionExecutionRequest.MAX_IPC_SCRIPT&&
-                            ExtensionPackage.digest(script)==hash&&NativeExtensionProbe.registration(script,invoke)
+                        if(script==null||script.size !in 1..ExtensionExecutionRequest.MAX_IPC_SCRIPT||
+                            ExtensionPackage.digest(script)!=hash)false
+                        else if(invoke){
+                            diagnostic=NativeExtensionProbe.diagnosticResult(script)
+                            diagnostic!=null
+                        }else NativeExtensionProbe.registration(script,false)
                     }.getOrDefault(false)
                     if(passed)flags=flags or ExtensionIsolationPolicy.VM_OK
                     val response=Message.obtain(null,when{
@@ -69,6 +78,7 @@ class ExtensionIsolationService:Service(){
                     response.data=Bundle().apply{
                         putInt(ExtensionWorkerProtocol.PROTOCOL,version)
                         putString(ExtensionWorkerProtocol.NONCE,nonce)
+                        if(passed&&invoke)putByteArray(ExtensionWorkerProtocol.RESULT,diagnostic)
                     }
                     runCatching{reply.send(response)}
                 }
@@ -88,7 +98,7 @@ class ExtensionIsolationService:Service(){
 internal object ExtensionIsolationProbe {
     private val mutex=Mutex()
     private val gate=ExtensionWorkerProtocol.Gate()
-    suspend fun run(context:Context):Boolean=runGuarded(context,null,false,null)
+    suspend fun run(context:Context):Boolean=runGuarded(context,null,false,null)!=null
     private class Consent(val store:ExtensionCapabilityStore,val entry:ExtensionArchiveStore.Entry,
         val lease:ExtensionConsentEpoch.Lease){
         fun current():Boolean=store.ifCurrent(entry,lease){true}==true
@@ -103,18 +113,19 @@ internal object ExtensionIsolationProbe {
         val request=withContext(Dispatchers.IO){capabilities.prepareRequest(entry)}
         val approved=withContext(Dispatchers.IO){request.stillApproved(archives,entry,capabilities::approved)&&consent.current()}
         if(!approved)return false
-        val registered=runGuarded(context,request,invoke,consent)
-        return registered&&withContext(Dispatchers.IO){
-            request.stillApproved(archives,entry,capabilities::approved)&&consent.current()
+        val result=runGuarded(context,request,invoke,consent)?:return false
+        return withContext(Dispatchers.IO){
+            val valid=!invoke||ExtensionSourceResult.diagnosticAccepted(result,request.extensionId,request.archiveSha256)
+            valid&&request.stillApproved(archives,entry,capabilities::approved)&&consent.current()
         }
     }
     private suspend fun runGuarded(context:Context,registration:ExtensionExecutionRequest?,
-        invoke:Boolean,consent:Consent?):Boolean=withContext(Dispatchers.Main.immediate){
-        if(!mutex.tryLock())return@withContext false
+        invoke:Boolean,consent:Consent?):ByteArray?=withContext(Dispatchers.Main.immediate){
+        if(!mutex.tryLock())return@withContext null
         val session=registration?.session?:ExtensionWorkerProtocol.Session(UUID.randomUUID().toString().replace("-",""))
         if(!gate.begin(session)){
             mutex.unlock()
-            return@withContext false
+            return@withContext null
         }
         try{runSession(context,session,registration,invoke,consent)}finally{
             gate.cancel(session)
@@ -123,9 +134,9 @@ internal object ExtensionIsolationProbe {
     }
 
     private suspend fun runSession(context:Context,session:ExtensionWorkerProtocol.Session,
-        registration:ExtensionExecutionRequest?,invoke:Boolean,consent:Consent?):Boolean{
+        registration:ExtensionExecutionRequest?,invoke:Boolean,consent:Consent?):ByteArray?{
         val app=context.applicationContext
-        val result=CompletableDeferred<Boolean>()
+        val result=CompletableDeferred<ByteArray?>()
         val receiver=Messenger(Handler(Looper.getMainLooper()){message->
             val expected=when{
                 invoke->ExtensionWorkerProtocol.INVOKE_TEST_REPLY
@@ -137,7 +148,12 @@ internal object ExtensionIsolationProbe {
                 if(session.accepts(fields?.getInt(ExtensionWorkerProtocol.PROTOCOL,-1)?:-1,
                         fields?.getString(ExtensionWorkerProtocol.NONCE),message.sendingUid,message.arg1,
                         Process.myUid(),message.arg2)&&gate.finish(session)){
-                    result.complete(consent?.current()!=false)
+                    val payload=if(invoke)runCatching{
+                        fields?.getByteArray(ExtensionWorkerProtocol.RESULT)?.takeIf{
+                            it.size in 1..ExtensionSourceResult.MAX_RESULT_BYTES
+                        }?.copyOf()
+                    }.getOrNull() else ByteArray(0)
+                    result.complete(if(consent?.current()!=false)payload else null)
                 }
             }
             true
@@ -161,18 +177,18 @@ internal object ExtensionIsolationProbe {
                         }
                     }
                     if(consent==null)Messenger(binder).send(request)
-                    else if(!consent.send{Messenger(binder).send(request)})result.complete(false)
-                }catch(_:Exception){result.complete(false)}
+                    else if(!consent.send{Messenger(binder).send(request)})result.complete(null)
+                }catch(_:Exception){result.complete(null)}
             }
-            override fun onServiceDisconnected(name:ComponentName){result.complete(false)}
-            override fun onBindingDied(name:ComponentName){result.complete(false)}
-            override fun onNullBinding(name:ComponentName){result.complete(false)}
+            override fun onServiceDisconnected(name:ComponentName){result.complete(null)}
+            override fun onBindingDied(name:ComponentName){result.complete(null)}
+            override fun onNullBinding(name:ComponentName){result.complete(null)}
         }
         val bound=try{
             app.bindService(Intent(app,ExtensionIsolationService::class.java),connection,Context.BIND_AUTO_CREATE)
         }catch(_:Exception){false}
-        if(!bound)return false
-        return try{withTimeoutOrNull(ExtensionWorkerProtocol.TIMEOUT_MS){result.await()}?:false}
+        if(!bound)return null
+        return try{withTimeoutOrNull(ExtensionWorkerProtocol.TIMEOUT_MS){result.await()}}
         finally{
             result.cancel()
             runCatching{app.unbindService(connection)}

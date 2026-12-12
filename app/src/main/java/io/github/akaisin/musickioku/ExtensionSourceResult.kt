@@ -53,9 +53,42 @@ internal object ExtensionSourceResult {
         if(uri.rawAuthority?.lowercase(Locale.ROOT) !in setOf(host,"$host:443"))return false
         return true
     }
+    /** Only flat scalar objects are allowed: reject nested structures before
+     * the platform JSON parser sees them, even for malicious hook results. */
+    private fun flatObject(json:String):Boolean{
+        val s=json.trim()
+        if(s.length<2||s.first()!='{'||s.last()!='}')return false
+        var quoted=false
+        var escaped=false
+        for(i in 1 until s.lastIndex){
+            val c=s[i]
+            if(quoted){
+                if(escaped)escaped=false
+                else if(c=='\\')escaped=true
+                else if(c=='"')quoted=false
+                else if(c<' ')return false
+            }else{
+                if(c=='"')quoted=true
+                else if(c in "{}[]"||c=='\u0000')return false
+            }
+        }
+        return !quoted&&!escaped
+    }
+    /** The diagnostic never exposes a URL, even when the candidate is valid. */
+    fun diagnosticAccepted(bytes:ByteArray,extensionId:String,archiveSha256:String):Boolean=runCatching{
+        require(bytes.size in 1..MAX_RESULT_BYTES)
+        require(idPattern.matches(extensionId)&&!extensionId.contains("..")&&digestPattern.matches(archiveSha256))
+        val value=Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        value=="no-result"||parse(value,extensionId,archiveSha256)!=null
+    }.getOrDefault(false)
+
     fun parse(json:String,extensionId:String,archiveSha256:String):Candidate?=runCatching{
         require(idPattern.matches(extensionId)&&!extensionId.contains("..")&&digestPattern.matches(archiveSha256))
         require(json.length in 1..MAX_RESULT_BYTES&&json.toByteArray(Charsets.UTF_8).size<=MAX_RESULT_BYTES)
+        require(flatObject(json))
         // The worker serializes an object; require exactly one JSON object.
         val tokener=org.json.JSONTokener(json)
         val obj=tokener.nextValue() as? JSONObject?:error("Expected source object")

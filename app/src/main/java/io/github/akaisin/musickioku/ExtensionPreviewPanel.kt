@@ -22,6 +22,7 @@ internal fun ExtensionPreviewPanel(){
     val capabilities=remember(context,store){ExtensionCapabilityStore(context,store)}
     var approvals by remember{mutableStateOf<Set<String>>(emptySet())}
     var consentEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
+    var registrationEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var requestStatus by remember{mutableStateOf<Pair<String,String>?>(null)}
     var prepared by remember{mutableStateOf<ExtensionPackage.Prepared?>(null)}
     var installed by remember{mutableStateOf<List<ExtensionArchiveStore.Entry>>(emptyList())}
@@ -70,7 +71,7 @@ internal fun ExtensionPreviewPanel(){
     }
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("Extensions",style=MaterialTheme.typography.titleMedium)
-        Text("Inspect and store a desktop extension ZIP. Stored packages are disabled; no scripts or network permissions.",
+        Text("Inspect and store a desktop extension ZIP. Stored packages are disabled. Approved packages can be checked once in the isolated runtime; no network permissions.",
             style=MaterialTheme.typography.bodySmall)
         Row{
             OutlinedButton(enabled=!busy,onClick={picker.launch(arrayOf("application/zip","application/x-zip-compressed","application/octet-stream"))}){
@@ -146,6 +147,9 @@ internal fun ExtensionPreviewPanel(){
                             }
                             requestStatus=entry.fileName to status
                         }}){Text("Validate execution request")}
+                        if(approved)TextButton(enabled=!busy,onClick={registrationEntry=entry}){
+                            Text("Test hook registration")
+                        }
                         requestStatus?.takeIf{it.first==entry.fileName}?.let{
                             Text(it.second,style=MaterialTheme.typography.bodySmall)
                         }
@@ -172,6 +176,20 @@ internal fun ExtensionPreviewPanel(){
                 }}
             }){Text("Store disabled")}},
             dismissButton={TextButton(onClick={confirmInstall=false}){Text("Cancel")}})
+    }
+    registrationEntry?.let{entry->
+        AlertDialog(onDismissRequest={registrationEntry=null},title={Text("Run isolated registration check?")},
+            text={Text("Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")},
+            confirmButton={TextButton(enabled=!busy,onClick={
+                registrationEntry=null
+                task{
+                    requestStatus=null
+                    val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry)
+                    requestStatus=entry.fileName to if(ok)"Audio source hook registered in isolated runtime. Not activated."
+                        else "Registration check failed, timed out or approval changed. Not activated."
+                }
+            }){Text("Run check")}},
+            dismissButton={TextButton(onClick={registrationEntry=null}){Text("Cancel")}})
     }
     consentEntry?.let{entry->
         AlertDialog(onDismissRequest={consentEntry=null},title={Text("Review audio source capability")},

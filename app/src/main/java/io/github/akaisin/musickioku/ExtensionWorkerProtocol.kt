@@ -7,6 +7,10 @@ internal object ExtensionWorkerProtocol {
     const val TIMEOUT_MS=5000L
     const val NONCE="nonce"
     const val PROTOCOL="protocol"
+    const val REGISTER=3
+    const val REGISTER_REPLY=4
+    const val SCRIPT="script"
+    const val SCRIPT_SHA="scriptSha256"
     private val noncePattern=Regex("[0-9a-f]{32}")
     fun valid(version:Int,nonce:String?):Boolean=
         version==VERSION&&nonce!=null&&noncePattern.matches(nonce)

@@ -12,7 +12,7 @@ internal class ExtensionCapabilityStore(context:Context,private val archives:Ext
             runCatching{prefs.getBoolean(it,false)}.getOrDefault(false)
         }
 
-    /** Review-only preparation. No script is sent to the isolated process yet. */
+    /** Prepare verified bytes for review or explicit isolated registration check. */
     fun prepareRequest(entry:ExtensionArchiveStore.Entry):ExtensionExecutionRequest=
         ExtensionExecutionRequest.prepare(archives,entry,::approved)
 

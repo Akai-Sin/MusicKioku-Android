@@ -24,11 +24,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal object NativeExtensionProbe {
     private external fun nativeSelfTest():Boolean
+    private external fun nativeCheckRegistration(script:ByteArray):Boolean
+    fun registration(script:ByteArray):Boolean=NativeCore.available&&
+        runCatching{nativeCheckRegistration(script)}.getOrDefault(false)
     fun run():Boolean=NativeCore.available&&runCatching{nativeSelfTest()}.getOrDefault(false)
 }
 
-/** Non-exported isolated service. No extras, script input, file descriptors,
- * storage, credentials, or host callbacks are exposed to this worker. */
+/** Non-exported isolated service. Explicit one-shot registration checks
+ * accept bounded script bytes only; no metadata, credentials, or host callbacks. */
 class ExtensionIsolationService:Service(){
     private lateinit var thread:HandlerThread
     private lateinit var receiver:Messenger
@@ -36,7 +39,7 @@ class ExtensionIsolationService:Service(){
         super.onCreate()
         thread=HandlerThread("extension-probe").apply{start()}
         receiver=Messenger(Handler(thread.looper){message->
-            if(message.what==ExtensionIsolationPolicy.PROBE){
+            if(message.what==ExtensionIsolationPolicy.PROBE||message.what==ExtensionWorkerProtocol.REGISTER){
                 val reply=message.replyTo
                 val fields=message.peekData()
                 val version=fields?.getInt(ExtensionWorkerProtocol.PROTOCOL,-1)?:-1
@@ -48,8 +51,16 @@ class ExtensionIsolationService:Service(){
                     val denied=checkSelfPermission(Manifest.permission.INTERNET)==PackageManager.PERMISSION_DENIED
                     var flags=if(denied)ExtensionIsolationPolicy.INTERNET_DENIED else 0
                     // Fail closed if the isolated worker unexpectedly has internet permission.
-                    if(denied&&NativeExtensionProbe.run())flags=flags or ExtensionIsolationPolicy.VM_OK
-                    val response=Message.obtain(null,ExtensionIsolationPolicy.REPLY,Process.myUid(),flags)
+                    val registration=message.what==ExtensionWorkerProtocol.REGISTER
+                    val passed=if(!denied)false else if(!registration)NativeExtensionProbe.run() else runCatching{
+                        val script=fields?.getByteArray(ExtensionWorkerProtocol.SCRIPT)
+                        val hash=fields?.getString(ExtensionWorkerProtocol.SCRIPT_SHA)
+                        script!=null&&script.size in 1..ExtensionExecutionRequest.MAX_IPC_SCRIPT&&
+                            ExtensionPackage.digest(script)==hash&&NativeExtensionProbe.registration(script)
+                    }.getOrDefault(false)
+                    if(passed)flags=flags or ExtensionIsolationPolicy.VM_OK
+                    val response=Message.obtain(null,if(registration)ExtensionWorkerProtocol.REGISTER_REPLY
+                        else ExtensionIsolationPolicy.REPLY,Process.myUid(),flags)
                     response.data=Bundle().apply{
                         putInt(ExtensionWorkerProtocol.PROTOCOL,version)
                         putString(ExtensionWorkerProtocol.NONCE,nonce)
@@ -72,24 +83,39 @@ class ExtensionIsolationService:Service(){
 internal object ExtensionIsolationProbe {
     private val mutex=Mutex()
     private val gate=ExtensionWorkerProtocol.Gate()
-    suspend fun run(context:Context):Boolean=withContext(Dispatchers.Main.immediate){
+    suspend fun run(context:Context):Boolean=runGuarded(context,null)
+
+    // No generic evaluation entry point; only exact, freshly approved archives.
+    suspend fun checkRegistration(context:Context,archives:ExtensionArchiveStore,
+        capabilities:ExtensionCapabilityStore,entry:ExtensionArchiveStore.Entry):Boolean{
+        val request=withContext(Dispatchers.IO){capabilities.prepareRequest(entry)}
+        val approved=withContext(Dispatchers.IO){request.stillApproved(archives,entry,capabilities::approved)}
+        if(!approved)return false
+        val registered=runGuarded(context,request)
+        return registered&&withContext(Dispatchers.IO){
+            request.stillApproved(archives,entry,capabilities::approved)
+        }
+    }
+    private suspend fun runGuarded(context:Context,registration:ExtensionExecutionRequest?):Boolean=withContext(Dispatchers.Main.immediate){
         if(!mutex.tryLock())return@withContext false
-        val session=ExtensionWorkerProtocol.Session(UUID.randomUUID().toString().replace("-",""))
+        val session=registration?.session?:ExtensionWorkerProtocol.Session(UUID.randomUUID().toString().replace("-",""))
         if(!gate.begin(session)){
             mutex.unlock()
             return@withContext false
         }
-        try{runSession(context,session)}finally{
+        try{runSession(context,session,registration)}finally{
             gate.cancel(session)
             mutex.unlock()
         }
     }
 
-    private suspend fun runSession(context:Context,session:ExtensionWorkerProtocol.Session):Boolean{
+    private suspend fun runSession(context:Context,session:ExtensionWorkerProtocol.Session,
+        registration:ExtensionExecutionRequest?):Boolean{
         val app=context.applicationContext
         val result=CompletableDeferred<Boolean>()
         val receiver=Messenger(Handler(Looper.getMainLooper()){message->
-            if(message.what==ExtensionIsolationPolicy.REPLY){
+            val expected=if(registration!=null)ExtensionWorkerProtocol.REGISTER_REPLY else ExtensionIsolationPolicy.REPLY
+            if(message.what==expected){
                 val fields=message.peekData()
                 if(session.accepts(fields?.getInt(ExtensionWorkerProtocol.PROTOCOL,-1)?:-1,
                         fields?.getString(ExtensionWorkerProtocol.NONCE),message.sendingUid,message.arg1,
@@ -103,11 +129,15 @@ internal object ExtensionIsolationProbe {
             override fun onServiceConnected(name:ComponentName,binder:IBinder){
                 if(result.isCompleted)return
                 try{
-                    val request=Message.obtain(null,ExtensionIsolationPolicy.PROBE)
+                    val request=Message.obtain(null,if(registration!=null)ExtensionWorkerProtocol.REGISTER else ExtensionIsolationPolicy.PROBE)
                     request.replyTo=receiver
                     request.data=Bundle().apply{
                         putInt(ExtensionWorkerProtocol.PROTOCOL,session.version)
                         putString(ExtensionWorkerProtocol.NONCE,session.nonce)
+                        registration?.let{
+                            putByteArray(ExtensionWorkerProtocol.SCRIPT,it.scriptSnapshot())
+                            putString(ExtensionWorkerProtocol.SCRIPT_SHA,it.scriptSha256)
+                        }
                     }
                     Messenger(binder).send(request)
                 }catch(_:Exception){result.complete(false)}

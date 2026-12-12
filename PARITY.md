@@ -98,4 +98,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Provider source resolver — local branch | Explicit provider ID to current authorized library file/declared direct media binding; Source chooser and existing playback pipeline ([CI #98 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48942006168)) | Desktop saved-download index, approved extension resolver, automatic queue source resolution, device tests; no raw catalog stream extraction |
 
-| Extensions package preview | SAF desktop manifest ZIP inspection, bounded intake and path validation; no execution/install (CI pending) | Rust QuickJS runtime, permission/consent, verified installer/store, host API, secure persistence and source integration |
+| Extensions package preview | SAF desktop manifest ZIP inspection, bounded intake and path validation ([CI #99 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48946378742)) | Rust QuickJS runtime, permission/consent, verified installer/store, host API, secure persistence and source integration |
+
+| Disabled extension archive installation | Explicitly confirmed private ZIP storage, SHA-256 and manifest revalidation, atomic publish, duplicate ID rejection, verify/remove UI (CI pending) | Publisher trust/signatures, QuickJS sandbox, host permissions, activation, store and authorized source integration |

@@ -7,6 +7,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Locale
+import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 /** Platform intake only: validate and inspect a desktop-style package.
@@ -48,8 +49,17 @@ internal object ExtensionPackage {
         require(value.length<=max&&value.none{it.isISOControl()&&it!='\n'&&it!='\r'&&it!='\t'}){"Invalid manifest field."}
         return value
     }
-    internal fun inspect(input:InputStream):Preview{
+    internal class Prepared internal constructor(val preview:Preview,val sha256:String,private val archive:ByteArray){
+        internal fun snapshot():ByteArray=archive.copyOf()
+    }
+    internal fun digest(bytes:ByteArray):String=MessageDigest.getInstance("SHA-256")
+        .digest(bytes).joinToString(""){ "%02x".format(Locale.ROOT,it.toInt() and 255) }
+    internal fun prepare(input:InputStream):Prepared{
         val archive=readBounded(input,MAX_ARCHIVE)
+        return Prepared(parse(archive),digest(archive),archive)
+    }
+    internal fun inspect(input:InputStream):Preview=prepare(input).preview
+    private fun parse(archive:ByteArray):Preview{
         val seen=HashSet<String>()
         val files=LinkedHashMap<String,ByteArray>()
         var total=0

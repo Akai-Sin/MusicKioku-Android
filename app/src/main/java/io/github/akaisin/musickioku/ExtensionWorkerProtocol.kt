@@ -9,6 +9,8 @@ internal object ExtensionWorkerProtocol {
     const val PROTOCOL="protocol"
     const val REGISTER=3
     const val REGISTER_REPLY=4
+    const val INVOKE_TEST=5
+    const val INVOKE_TEST_REPLY=6
     const val SCRIPT="script"
     const val SCRIPT_SHA="scriptSha256"
     private val noncePattern=Regex("[0-9a-f]{32}")

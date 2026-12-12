@@ -23,6 +23,7 @@ internal fun ExtensionPreviewPanel(){
     var approvals by remember{mutableStateOf<Set<String>>(emptySet())}
     var consentEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var registrationEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
+    var invokeTest by remember{mutableStateOf(false)}
     var requestStatus by remember{mutableStateOf<Pair<String,String>?>(null)}
     var prepared by remember{mutableStateOf<ExtensionPackage.Prepared?>(null)}
     var installed by remember{mutableStateOf<List<ExtensionArchiveStore.Entry>>(emptyList())}
@@ -147,8 +148,13 @@ internal fun ExtensionPreviewPanel(){
                             }
                             requestStatus=entry.fileName to status
                         }}){Text("Validate execution request")}
-                        if(approved)TextButton(enabled=!busy,onClick={registrationEntry=entry}){
-                            Text("Test hook registration")
+                        if(approved){
+                            TextButton(enabled=!busy,onClick={invokeTest=false;registrationEntry=entry}){
+                                Text("Test hook registration")
+                            }
+                            TextButton(enabled=!busy,onClick={invokeTest=true;registrationEntry=entry}){
+                                Text("Test hook invocation")
+                            }
                         }
                         requestStatus?.takeIf{it.first==entry.fileName}?.let{
                             Text(it.second,style=MaterialTheme.typography.bodySmall)
@@ -178,15 +184,19 @@ internal fun ExtensionPreviewPanel(){
             dismissButton={TextButton(onClick={confirmInstall=false}){Text("Cancel")}})
     }
     registrationEntry?.let{entry->
-        AlertDialog(onDismissRequest={registrationEntry=null},title={Text("Run isolated registration check?")},
-            text={Text("Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")},
+        val invoke=invokeTest
+        AlertDialog(onDismissRequest={registrationEntry=null},title={Text(if(invoke)"Run isolated hook test?" else "Run isolated registration check?")},
+            text={Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, files or account access. Results are discarded; no playback or activation."
+                else "Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")},
             confirmButton={TextButton(enabled=!busy,onClick={
                 registrationEntry=null
                 task{
                     requestStatus=null
-                    val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry)
-                    requestStatus=entry.fileName to if(ok)"Audio source hook registered in isolated runtime. Not activated."
-                        else "Registration check failed, timed out or approval changed. Not activated."
+                    val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke)
+                    requestStatus=entry.fileName to if(ok){
+                        if(invoke)"Synthetic hook test completed. Result discarded; not activated."
+                        else "Audio source hook registered in isolated runtime. Not activated."
+                    }else "Hook check failed, timed out or approval changed. Not activated."
                 }
             }){Text("Run check")}},
             dismissButton={TextButton(onClick={registrationEntry=null}){Text("Cancel")}})

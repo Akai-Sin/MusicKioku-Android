@@ -45,7 +45,7 @@ pub(crate) fn evaluate_string(script: &str, budget: Duration) -> Result<String, 
 }
 
 // A deliberately narrow subset of the pinned desktop prelude: provide(name, fn),
-// provide(map), onProvide, and dot/dash alias lookup. No hook is invoked here.
+// provide(map), onProvide, and dot/dash alias lookup. Optional synthetic invocation.
 // Keep the checker as a Rust-owned function; script cannot replace it via globals.
 const REGISTRATION_PRELUDE: &str = r#"
 (function () {
@@ -66,14 +66,23 @@ const REGISTRATION_PRELUDE: &str = r#"
         onProvide: register
     });
     Object.defineProperty(globalThis, 'myspoti', {value: api, writable: false, configurable: false});
-    return function() {
-        return typeof (providers['audio.source'] || providers['audio-source']) === 'function';
+    const stringify = JSON.stringify;
+    return function(invoke) {
+        const fn = providers['audio.source'] || providers['audio-source'];
+        if (typeof fn !== 'function') return '';
+        if (!invoke) return 'registered';
+        const track = Object.freeze({id:'diagnostic-track', title:'Diagnostic track',
+            artists:Object.freeze([]), album:'', ahead:false});
+        const result = fn(track);
+        if (result === undefined || result === null) return 'no-result';
+        if (typeof result !== 'object' || typeof result.then === 'function') throw Error('Unsupported result');
+        return stringify(result);
     };
 })()
 "#;
 const MAX_REGISTRATION_SCRIPT: usize = 256 * 1024;
 
-fn check_registration(script: &[u8], budget: Duration) -> Result<bool, VmError> {
+fn run_hook_check(script: &[u8], budget: Duration, invoke: bool) -> Result<bool, VmError> {
     if script.is_empty() || script.len() > MAX_REGISTRATION_SCRIPT ||
         budget.is_zero() || budget > MAX_TIME { return Err(VmError::InvalidInput); }
     let source = std::str::from_utf8(script).map_err(|_| VmError::InvalidInput)?;
@@ -83,27 +92,34 @@ fn check_registration(script: &[u8], budget: Duration) -> Result<bool, VmError> 
     runtime.set_max_stack_size(STACK_LIMIT);
     runtime.set_interrupt_handler(Some(Box::new(move || start.elapsed() >= budget)));
     let context = Context::full(&runtime).map_err(|_| VmError::Init)?;
-    let result = context.with(|ctx| -> rquickjs::Result<bool> {
+    let result = context.with(|ctx| -> rquickjs::Result<String> {
         let check: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
         ctx.eval::<(), _>(source)?;
-        check.call(())
+        check.call((invoke,))
     });
     if start.elapsed() >= budget { return Err(VmError::Deadline); }
-    result.map_err(|_| VmError::Execution)
+    let value = result.map_err(|_| VmError::Execution)?;
+    if value.len() > RESULT_LIMIT { return Err(VmError::ResultTooLarge); }
+    Ok(!value.is_empty())
+}
+
+fn check_registration(script: &[u8], budget: Duration) -> Result<bool, VmError> {
+    run_hook_check(script, budget, false)
 }
 
 // Only called by the isolated service after its IPC and permission checks.
-// No arbitrary hook arguments, string results, host calls or job queue draining.
+// Only synthetic hook arguments, boolean IPC results, no host calls or job queue draining.
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeCheckRegistration(
     env: jni::JNIEnv, _this: jni::objects::JObject, script: jni::objects::JByteArray,
+    invoke: jni::sys::jboolean,
 ) -> jni::sys::jboolean {
     let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let len = env.get_array_length(&script).ok()? as usize;
         if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) { return None; }
         let bytes = env.convert_byte_array(&script).ok()?;
-        Some(check_registration(&bytes, MAX_TIME) == Ok(true))
+        Some(run_hook_check(&bytes, MAX_TIME, invoke != 0) == Ok(true))
     })).ok().flatten().unwrap_or(false);
     if ok { jni::sys::JNI_TRUE } else { jni::sys::JNI_FALSE }
 }
@@ -136,6 +152,21 @@ mod tests {
         assert_eq!(check_registration(b"myspoti.provide('lyrics.source', ()=>null)", BUDGET), Ok(false));
         assert_eq!(check_registration(b"void 0", BUDGET), Ok(false));
     }
+    #[test]
+    fn synthetic_invocation_returns_only_diagnostic_status() {
+        let script = b"myspoti.provide('audio.source', t => {if(t.id !== 'diagnostic-track') throw Error(); return {codec:'flac'};})";
+        assert_eq!(run_hook_check(script, BUDGET, true), Ok(true));
+        assert_eq!(run_hook_check(b"myspoti.onProvide('audio-source',()=>null)", BUDGET, true), Ok(true));
+        assert_eq!(run_hook_check(b"void 0", BUDGET, true), Ok(false));
+        assert!(run_hook_check(b"myspoti.provide('audio.source',()=>{throw Error()})", BUDGET, true).is_err());
+        assert!(run_hook_check(b"myspoti.provide('audio.source',async()=>null)", BUDGET, true).is_err());
+    }
+    #[test]
+    fn invocation_shares_deadline_and_result_bound() {
+        assert_eq!(run_hook_check(b"myspoti.provide('audio.source',()=>{while(true){}})", Duration::from_millis(40), true), Err(VmError::Deadline));
+        assert_eq!(run_hook_check(b"myspoti.provide('audio.source',()=>({data:'x'.repeat(65537)}))", BUDGET, true), Err(VmError::ResultTooLarge));
+    }
+
     #[test]
     fn registration_has_no_host_and_rejects_failure() {
         assert_eq!(check_registration(b"if(typeof fetch !== 'undefined' || typeof myspoti.http !== 'undefined') throw Error(); myspoti.provide('audio.source',()=>null)", BUDGET), Ok(true));

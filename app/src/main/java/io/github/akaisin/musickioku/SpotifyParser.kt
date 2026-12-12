@@ -9,7 +9,9 @@ data class SpotifyTrack(val id: String, val title: String, val artists: String, 
 object SpotifyParser {
     internal fun validId(id: String): Boolean = idPattern.matches(id)
     private val idPattern = Regex("[A-Za-z0-9]{22}")
-    internal data class AlbumRef(val id: String, val title: String)
+    internal data class AlbumRef(val id: String, val title: String,val artist:String=""){
+        val url:String get()="https://open.spotify.com/album/$id"
+    }
     internal data class PlaylistRef(val id:String,val title:String,val owner:String){
         val url:String get()="https://open.spotify.com/playlist/$id"
     }
@@ -40,6 +42,32 @@ object SpotifyParser {
                 (item.has("is_playable")&&!item.optBoolean("is_playable",true)))null
             else track(item)
         }
+    internal fun savedTracksPage(root:JSONObject,offset:Int):Page<SpotifyTrack> =
+        page(root,offset){entry->
+            val item=entry.optJSONObject("track")?:entry.optJSONObject("item")
+            if(item==null||entry.optBoolean("is_local")||
+                (item.has("type")&&item.optString("type")!="track")||
+                (item.has("is_playable")&&!item.optBoolean("is_playable",true)))null
+            else track(item)
+        }
+
+    internal fun savedAlbumsPage(root:JSONObject,offset:Int):Page<AlbumRef> =
+        page(root,offset){entry->
+            val album=entry.optJSONObject("album")?:return@page null
+            val id=album.optString("id")
+            val title=album.optString("name").trim().take(500)
+            if(!validId(id)||title.isBlank())null else AlbumRef(id,title,
+                objects(album.optJSONArray("artists")).map{it.optString("name").trim()}
+                    .filter{it.isNotBlank()}.joinToString(", ").take(500))
+        }
+
+    internal fun albumTracksPage(root:JSONObject,album:AlbumRef,offset:Int):Page<SpotifyTrack> =
+        page(root,offset){item->
+            if((item.has("type")&&item.optString("type")!="track")||
+                (item.has("is_playable")&&!item.optBoolean("is_playable",true)))null
+            else track(item,album)
+        }
+
     private fun objects(a: JSONArray?): List<JSONObject> =
         if(a==null) emptyList() else (0 until minOf(a.length(),100)).mapNotNull { a.optJSONObject(it) }
     fun search(root: JSONObject): List<SpotifyTrack> =

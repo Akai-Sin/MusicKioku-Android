@@ -92,6 +92,21 @@ class SpotifyAccount(context: Context) {
     @Synchronized fun liked(): List<SpotifyTrack> =
         SpotifyParser.saved(api("https://api.spotify.com/v1/me/tracks?limit=20"))
 
+    @Synchronized internal fun likedPage(offset:Int):SpotifyParser.Page<SpotifyTrack>{
+        require(offset in 0..499)
+        return SpotifyParser.savedTracksPage(api("https://api.spotify.com/v1/me/tracks?limit=20&offset=$offset"),offset)
+    }
+
+    @Synchronized internal fun savedAlbums(offset:Int):SpotifyParser.Page<SpotifyParser.AlbumRef>{
+        require(offset in 0..499)
+        return SpotifyParser.savedAlbumsPage(api("https://api.spotify.com/v1/me/albums?limit=20&offset=$offset"),offset)
+    }
+
+    @Synchronized internal fun albumPage(album:SpotifyParser.AlbumRef,offset:Int):SpotifyParser.Page<SpotifyTrack>{
+        require(SpotifyParser.validId(album.id)&&offset in 0..499)
+        return SpotifyParser.albumTracksPage(api("https://api.spotify.com/v1/albums/${album.id}/tracks?limit=20&offset=$offset"),album,offset)
+    }
+
     @Synchronized internal fun playlists(offset:Int):SpotifyParser.Page<SpotifyParser.PlaylistRef>{
         require(offset in 0..499)
         return SpotifyParser.playlistPage(api("https://api.spotify.com/v1/me/playlists?limit=50&offset=$offset"),offset)

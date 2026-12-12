@@ -56,6 +56,25 @@ class SpotifyTest {
         SpotifyParser.playlistPage(JSONObject("""{"offset":0,"items":[]}"""),50)
     }
 
+    @Test fun savedLibraryPagesUseRawOffsetsAndValidatedAlbumMetadata(){
+        val liked=SpotifyParser.savedTracksPage(JSONObject("""{"offset":20,"next":"https://untrusted","items":[{"track":null},{"track":{"id":"abcdefghijklmnopqrstuv","name":"Saved","type":"track"}},{"track":{"id":"2222222222222222222222","name":"Unavailable","is_playable":false}},{"item":{"id":"3333333333333333333333","name":"Other","type":"track"}}]}"""),20)
+        assertEquals(24,liked.nextOffset)
+        assertEquals(listOf("Saved","Other"),liked.rows.map{it.title})
+        val albums=SpotifyParser.savedAlbumsPage(JSONObject("""{"offset":0,"next":null,"items":[{"album":{"id":"1111111111111111111111","name":"Record","artists":[{"name":"Artist"}]}},{"album":null},{"album":{"id":"bad","name":"Invalid"}}]}"""),0)
+        assertNull(albums.nextOffset)
+        val album=albums.rows.single()
+        assertEquals("Artist",album.artist)
+        assertEquals("https://open.spotify.com/album/1111111111111111111111",album.url)
+        val tracks=SpotifyParser.albumTracksPage(JSONObject("""{"offset":0,"next":null,"items":[{"id":"abcdefghijklmnopqrstuv","name":"First","type":"track"},{"id":"2222222222222222222222","name":"Unavailable","is_playable":false}]}"""),album,0)
+        assertEquals("Record",tracks.rows.single().album)
+        assertEquals(album.id,tracks.rows.single().albumId)
+        assertNull(tracks.nextOffset)
+    }
+    @Test fun savedLibraryStopsAtCap(){
+        val last=SpotifyParser.savedTracksPage(JSONObject("""{"offset":499,"next":"more","items":[{"track":{"id":"abcdefghijklmnopqrstuv","name":"Last"}},{"track":{"id":"2222222222222222222222","name":"Beyond"}}]}"""),499)
+        assertNull(last.nextOffset);assertEquals("Last",last.rows.single().title)
+    }
+
     @Test fun parsesAlbumPageAndDropsUnavailableAndDuplicateTracks() {
         val pages = JSONObject("""{"items":[{"id":"bad","name":"Broken"},{"id":"3333333333333333333333","name":"Record"}] }""")
         val album = SpotifyParser.artistAlbums(pages).single()

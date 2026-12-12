@@ -85,3 +85,5 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 | Guest playlist browser | Public YouTube Home playlists, ordered metadata and bounded explicit paging; CI pending | Account library, playlist edits, Spotify playlist scopes, authorized playback and real API validation |
 
 | Spotify playlist library | Official read-only OAuth playlist listing and item browsing, bounded paging and duplicate entries; CI pending | Live scope consent, account eligibility, playlist edits and native playback; no bypass for restricted playlists |
+
+| Spotify account library paging | Read-only saved songs and saved albums with explicit 20-item pages, refresh and official-service links; CI pending | Full desktop account parity, YouTube signed-in library, account edits, live OAuth and native playback |

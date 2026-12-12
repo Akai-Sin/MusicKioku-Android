@@ -67,14 +67,14 @@ fun SpotifyWorkspace(account: SpotifyAccount, page: String) {
                 tracks=withContext(Dispatchers.IO){account.search(q)}; loaded=true
             }}){Text("Search")}
         } else if(page=="Library" || page=="Liked songs") {
-            Button(enabled=!busy,onClick={task { tracks=emptyList(); loaded=false; tracks=withContext(Dispatchers.IO){account.liked()};loaded=true }}){Text("Load liked songs")}
-            Text("First page only (up to 20).",style=MaterialTheme.typography.bodySmall)
+            SpotifyLibraryBrowser(account,allowAlbums=page=="Library",
+                onOpen={open(Uri.parse(it))},onMix={mixSeed=it})
         } else if(page=="Playlists"){
             SpotifyPlaylistBrowser(account,onOpen={open(Uri.parse(it))},onMix={mixSeed=it})
         } else Text("Account editing is not implemented.")
         if(busy) LinearProgressIndicator(modifier=Modifier.fillMaxWidth())
         if(loaded && tracks.isEmpty()) Text("No tracks found.")
-        if(page!="Playlists")LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
+        if(page=="Home"||page=="Search")LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
             items(tracks,key={it.id}){track ->
                 Row(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                     Column(Modifier.weight(1f)){

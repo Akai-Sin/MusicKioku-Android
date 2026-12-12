@@ -19,6 +19,7 @@ import android.os.Messenger
 import android.os.Process
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -26,6 +27,10 @@ internal object NativeExtensionProbe {
     private external fun nativeSelfTest():Boolean
     private external fun nativeCheckRegistration(script:ByteArray,invoke:Boolean,token:Long):Boolean
     private external fun nativeDiagnosticResult(script:ByteArray,token:Long):ByteArray?
+    private external fun nativeStorageDiagnosticResult(script:ByteArray,snapshot:ByteArray,token:Long):ByteArray?
+    fun storageDiagnostic(script:ByteArray,snapshot:ByteArray,token:Long):ByteArray?=if(NativeCore.available)
+        runCatching{nativeStorageDiagnosticResult(script,snapshot,token)}.getOrNull()?.takeIf{it.size in 5..ExtensionWorkerProtocol.MAX_STORAGE_FRAME}
+        else null
     private external fun nativeBeginJob():Long
     private external fun nativeCancelJob(token:Long)
     private external fun nativeFinishJob(token:Long)
@@ -76,6 +81,8 @@ class ExtensionIsolationService:Service(){
         val script=if(registration||invoke)fields?.getByteArray(ExtensionWorkerProtocol.SCRIPT) else null
         val hash=if(registration||invoke)fields?.getString(ExtensionWorkerProtocol.SCRIPT_SHA) else null
         if((registration||invoke)&&(script==null||script.size !in 1..ExtensionExecutionRequest.MAX_IPC_SCRIPT))return
+        val snapshot=fields?.getByteArray(ExtensionWorkerProtocol.STORAGE)
+        if(snapshot!=null&&(!invoke||snapshot.size !in 1..ExtensionPrivateStorage.MAX_BYTES))return
         val token=NativeExtensionProbe.begin()
         if(token<=0)return
         val job=ExtensionWorkerOwner.Job(uid,nonce,token)
@@ -86,7 +93,8 @@ class ExtensionIsolationService:Service(){
                 if(!registration&&!invoke)NativeExtensionProbe.run()
                 else if(script==null||ExtensionPackage.digest(script)!=hash)false
                 else if(invoke){
-                    diagnostic=NativeExtensionProbe.diagnosticResult(script,token)
+                    diagnostic=if(snapshot!=null)NativeExtensionProbe.storageDiagnostic(script,snapshot,token)
+                        else NativeExtensionProbe.diagnosticResult(script,token)
                     diagnostic!=null
                 }else NativeExtensionProbe.registration(script,token)
             }catch(_:Exception){false}
@@ -128,7 +136,7 @@ class ExtensionIsolationService:Service(){
 internal object ExtensionIsolationProbe {
     private val mutex=Mutex()
     private val gate=ExtensionWorkerProtocol.Gate()
-    suspend fun run(context:Context):Boolean=runGuarded(context,null,false,null)!=null
+    suspend fun run(context:Context):Boolean=runGuarded(context,null,false,null,null)!=null
     private class Consent(val store:ExtensionCapabilityStore,val entry:ExtensionArchiveStore.Entry,
         val lease:ExtensionConsentEpoch.Lease){
         fun current():Boolean=store.ifCurrent(entry,lease){true}==true
@@ -143,28 +151,51 @@ internal object ExtensionIsolationProbe {
         val request=withContext(Dispatchers.IO){capabilities.prepareRequest(entry)}
         val approved=withContext(Dispatchers.IO){request.stillApproved(archives,entry,capabilities::approved)&&consent.current()}
         if(!approved)return false
-        val result=runGuarded(context,request,invoke,consent)?:return false
+        val privateStorage=ExtensionPrivateStorage(java.io.File(context.noBackupFilesDir,"extension-storage"))
+        val snapshot=if(invoke&&capabilities.storageApproved(entry))withContext(Dispatchers.IO){
+            capabilities.withStorage(entry,lease){privateStorage.snapshot(it)}
+                ?:error("Storage approval changed.")
+        }else null
+        val result=runGuarded(context,request,invoke,consent,snapshot?.json?.toByteArray(Charsets.UTF_8))?:return false
         return withContext(Dispatchers.IO){
-            val valid=!invoke||ExtensionSourceResult.diagnosticAccepted(result,request.extensionId,request.archiveSha256)
-            valid&&request.stillApproved(archives,entry,capabilities::approved)&&consent.current()
+            if(!request.stillApproved(archives,entry,capabilities::approved)||!consent.current())return@withContext false
+            if(snapshot==null)return@withContext !invoke||
+                ExtensionSourceResult.diagnosticAccepted(result,request.extensionId,request.archiveSha256)
+            val frame=decodeStorageFrame(result)?:return@withContext false
+            if(!ExtensionSourceResult.diagnosticAccepted(frame.first,request.extensionId,request.archiveSha256))return@withContext false
+            // Commit only while original lease is current, and compare the original storage snapshot.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            capabilities.withStorage(entry,lease){privateStorage.commit(it,snapshot,frame.second)}==true
         }
     }
+    private fun decodeStorageFrame(bytes:ByteArray):Pair<ByteArray,String>?=runCatching{
+        require(bytes.size in 6..ExtensionWorkerProtocol.MAX_STORAGE_FRAME)
+        val size=java.nio.ByteBuffer.wrap(bytes).int
+        require(size in 1..ExtensionSourceResult.MAX_RESULT_BYTES&&bytes.size-4-size in 1..ExtensionPrivateStorage.MAX_BYTES)
+        val payload=bytes.copyOfRange(4,4+size)
+        val staged=Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(bytes,4+size,bytes.size-4-size)).toString()
+        payload to staged
+    }.getOrNull()
+
     private suspend fun runGuarded(context:Context,registration:ExtensionExecutionRequest?,
-        invoke:Boolean,consent:Consent?):ByteArray?=withContext(Dispatchers.Main.immediate){
+        invoke:Boolean,consent:Consent?,snapshot:ByteArray?):ByteArray?=withContext(Dispatchers.Main.immediate){
         if(!mutex.tryLock())return@withContext null
         val session=registration?.session?:ExtensionWorkerProtocol.Session(UUID.randomUUID().toString().replace("-",""))
         if(!gate.begin(session)){
             mutex.unlock()
             return@withContext null
         }
-        try{runSession(context,session,registration,invoke,consent)}finally{
+        try{runSession(context,session,registration,invoke,consent,snapshot)}finally{
             gate.cancel(session)
             mutex.unlock()
         }
     }
 
     private suspend fun runSession(context:Context,session:ExtensionWorkerProtocol.Session,
-        registration:ExtensionExecutionRequest?,invoke:Boolean,consent:Consent?):ByteArray?{
+        registration:ExtensionExecutionRequest?,invoke:Boolean,consent:Consent?,snapshot:ByteArray?):ByteArray?{
         val app=context.applicationContext
         val result=CompletableDeferred<ByteArray?>()
         var remote:Messenger?=null
@@ -181,7 +212,7 @@ internal object ExtensionIsolationProbe {
                         Process.myUid(),message.arg2)&&gate.finish(session)){
                     val payload=if(invoke)runCatching{
                         fields?.getByteArray(ExtensionWorkerProtocol.RESULT)?.takeIf{
-                            it.size in 1..ExtensionSourceResult.MAX_RESULT_BYTES
+                            it.size in 1..(if(snapshot!=null)ExtensionWorkerProtocol.MAX_STORAGE_FRAME else ExtensionSourceResult.MAX_RESULT_BYTES)
                         }?.copyOf()
                     }.getOrNull() else ByteArray(0)
                     result.complete(if(consent?.current()!=false)payload else null)
@@ -206,6 +237,7 @@ internal object ExtensionIsolationProbe {
                             putByteArray(ExtensionWorkerProtocol.SCRIPT,it.scriptSnapshot())
                             putString(ExtensionWorkerProtocol.SCRIPT_SHA,it.scriptSha256)
                         }
+                        snapshot?.let{putByteArray(ExtensionWorkerProtocol.STORAGE,it)}
                     }
                     val target=Messenger(binder)
                     remote=target

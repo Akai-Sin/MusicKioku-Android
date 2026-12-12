@@ -122,4 +122,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Cooperative native cancellation | Session/UID-owned control messages on separate looper, native monotonic job token and atomic interrupt flag, lifecycle cleanup, stale-reply suppression ([CI #111 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49008758716)) | Android device validation, hard termination and active revocation signaling, storage capability, host API and source integration |
 
-| Private extension storage foundation | Host-only digest-scoped JSON key/value store, separate inactive storage consent, bounded atomic persistence and clear/remove UI; CI pending | JavaScript storage bindings, staged IPC changes and revocation-aware commits, Android device tests, host API, store and playback |
+| Private extension storage foundation | Host-only digest-scoped JSON key/value store, separate inactive storage consent, bounded atomic persistence and clear/remove UI ([CI #112 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49012484510)) | JavaScript storage bindings, staged IPC changes and revocation-aware commits, Android device tests, host API, store and playback |
+
+| Optional JavaScript storage binding | Approved synthetic invocation only, private staged storage map, bounded framed output, original consent lease and snapshot/revision-checked atomic commit; CI pending | Actual Android IPC validation, late cancellation boundary, scoped settings and host APIs, store, source activation |

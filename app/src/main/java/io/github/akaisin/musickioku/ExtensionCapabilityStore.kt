@@ -46,6 +46,16 @@ internal class ExtensionCapabilityStore(context:Context,private val archives:Ext
         }
     }
 
+    /** Use the original audio consent lease; storage changes also invalidate it. */
+    fun <T> withStorage(entry:ExtensionArchiveStore.Entry,lease:ExtensionConsentEpoch.Lease,
+        action:(ExtensionPrivateStorage.Namespace)->T):T?{
+        if(entry.id!=lease.id)return null
+        archives.verifiedSnapshot(entry)
+        return epochs.ifCurrent(lease,{storageApproved(entry)}){
+            action(ExtensionPrivateStorage.Namespace.of(entry.id,entry.sha256))
+        }
+    }
+
     /** Prepare verified bytes for review or explicit isolated registration check. */
     fun prepareRequest(entry:ExtensionArchiveStore.Entry):ExtensionExecutionRequest=
         ExtensionExecutionRequest.prepare(archives,entry,::approved)

@@ -54,6 +54,12 @@ internal class ExtensionPrivateStorage(private val root:File){
         require(!Files.isSymbolicLink(result.toPath()))
         return result
     }
+    data class Snapshot internal constructor(val namespace:String,val generation:Long,val json:String)
+    private fun revision(ns:Namespace):Long=revisions[File(root,ns.fileName).absolutePath]?:0L
+    private fun bump(ns:Namespace){
+        revisions[File(root,ns.fileName).absolutePath]=Math.addExact(revision(ns),1L)
+    }
+
     private fun read(ns:Namespace):LinkedHashMap<String,String>{
         val file=file(ns)
         if(!file.exists())return linkedMapOf()
@@ -71,6 +77,10 @@ internal class ExtensionPrivateStorage(private val root:File){
         }
         val json=Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+        return decode(json)
+    }
+    private fun decode(json:String):LinkedHashMap<String,String>{
+        require(json.toByteArray(Charsets.UTF_8).size in 1..MAX_BYTES)
         // Outer object contains JSON *strings*, not nested user values.
         // Reject nested containers before parsing a corrupted file.
         var quoted=false;var escaped=false
@@ -114,7 +124,21 @@ internal class ExtensionPrivateStorage(private val root:File){
             FileOutputStream(temp).use{it.write(bytes);it.fd.sync()}
             Files.move(temp.toPath(),destination.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
         }finally{temp.delete()}
+        bump(ns)
     }
+
+    fun snapshot(ns:Namespace):Snapshot=synchronized(lock){
+        Snapshot(ns.fileName,revision(ns),encode(read(ns)).toString(Charsets.UTF_8))
+    }
+    fun commit(ns:Namespace,base:Snapshot,staged:String):Boolean=synchronized(lock){
+        if(base.namespace!=ns.fileName||base.generation!=revision(ns)||
+            base.json!=encode(read(ns)).toString(Charsets.UTF_8))return@synchronized false
+        val values=decode(staged)
+        val normalized=encode(values).toString(Charsets.UTF_8)
+        if(normalized!=base.json)write(ns,values)
+        true
+    }
+
     fun get(ns:Namespace,key:String):String?=synchronized(lock){validateKey(key);read(ns)[key]}
     fun set(ns:Namespace,key:String,json:String)=synchronized(lock){
         validateKey(key);validateValue(json)
@@ -128,12 +152,17 @@ internal class ExtensionPrivateStorage(private val root:File){
         if(values.remove(key)!=null)write(ns,values)
     }
     fun keys(ns:Namespace):List<String> = synchronized(lock){read(ns).keys.sorted()}
-    fun clear(ns:Namespace):Boolean=synchronized(lock){Files.deleteIfExists(file(ns).toPath())}
+    fun clear(ns:Namespace):Boolean=synchronized(lock){
+        val deleted=Files.deleteIfExists(file(ns).toPath())
+        bump(ns)
+        deleted
+    }
     companion object{
         const val MAX_BYTES=64*1024
         const val MAX_VALUE_BYTES=8*1024
         const val MAX_KEYS=128
         private const val MAX_NAMESPACES=16
         private val lock=Any()
+        private val revisions=HashMap<String,Long>()
     }
 }

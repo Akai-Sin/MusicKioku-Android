@@ -50,14 +50,40 @@ pub(crate) fn evaluate_string(script: &str, budget: Duration) -> Result<String, 
 // provide(map), onProvide, and dot/dash alias lookup. Optional synthetic invocation.
 // Keep the checker as a Rust-owned function; script cannot replace it via globals.
 const REGISTRATION_PRELUDE: &str = r#"
-(function () {
+(function (storageEnabled, snapshot) {
     const providers = Object.create(null);
     const keys = Object.keys;
+    const stringify = JSON.stringify;
+    const parse = JSON.parse;
+    const str = String;
+    const freeze = Object.freeze;
+    const create = Object.create;
+    const state = create(null);
+    if (storageEnabled) {
+        const initial = parse(snapshot);
+        for (const key of keys(initial)) state[key] = initial[key];
+    }
+    const storage = freeze({
+        get: function(key) {
+            const value = state[str(key)];
+            return value === undefined ? undefined : parse(value);
+        },
+        set: function(key, value) {
+            key = str(key);
+            const json = value === undefined ? 'null' : stringify(value);
+            if (key.length < 1 || key.length > 128 || typeof json !== 'string' || json.length > 8192)
+                throw Error('Storage limit');
+            if (state[key] === undefined && keys(state).length >= 128) throw Error('Storage key limit');
+            state[key] = json;
+        },
+        remove: function(key) { delete state[str(key)]; },
+        keys: function() { return keys(state); }
+    });
     function register(name, fn) {
         if ((name === 'audio.source' || name === 'audio-source') &&
             typeof fn === 'function') providers[name] = fn;
     }
-    const api = Object.freeze({
+    const api = {
         provide: function(nameOrMap, fn) {
             if (typeof nameOrMap === 'string') register(nameOrMap, fn);
             else if (nameOrMap && typeof nameOrMap === 'object') {
@@ -66,21 +92,27 @@ const REGISTRATION_PRELUDE: &str = r#"
             }
         },
         onProvide: register
-    });
-    Object.defineProperty(globalThis, 'myspoti', {value: api, writable: false, configurable: false});
-    const stringify = JSON.stringify;
+    };
+    if (storageEnabled) api.storage = storage;
+    Object.defineProperty(globalThis, 'myspoti', {value: freeze(api), writable: false, configurable: false});
     return function(invoke) {
         const fn = providers['audio.source'] || providers['audio-source'];
-        if (typeof fn !== 'function') return '';
-        if (!invoke) return 'registered';
-        const track = Object.freeze({id:'diagnostic-track', title:'Diagnostic track',
-            artists:Object.freeze([]), album:'', ahead:false});
+        if (typeof fn !== 'function') return ['', ''];
+        if (!invoke) return ['registered', ''];
+        const track = freeze({id:'diagnostic-track', title:'Diagnostic track',
+            artists:freeze([]), album:'', ahead:false});
         const result = fn(track);
-        if (result === undefined || result === null) return 'no-result';
-        if (typeof result !== 'object' || typeof result.then === 'function') throw Error('Unsupported result');
-        return stringify(result);
+        let output;
+        if (result === undefined || result === null) output = 'no-result';
+        else {
+            if (typeof result !== 'object' || typeof result.then === 'function') throw Error('Unsupported result');
+            output = stringify(result);
+        }
+        if (typeof output !== 'string') throw Error('Unsupported result');
+        // Read both strings directly through QuickJS Array, no envelope JSON parser.
+        return [output, storageEnabled ? stringify(state) : ''];
     };
-})()
+})
 "#;
 const MAX_REGISTRATION_SCRIPT: usize = 256 * 1024;
 
@@ -89,8 +121,13 @@ fn run_hook_result(script: &[u8], budget: Duration, invoke: bool) -> Result<Stri
 }
 
 fn run_hook_controlled(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>) -> Result<String, VmError> {
+    run_hook_with_storage(script, budget, invoke, abort, None).map(|(result, _)| result)
+}
+
+fn run_hook_with_storage(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>, snapshot: Option<&str>) -> Result<(String, String), VmError> {
     if script.is_empty() || script.len() > MAX_REGISTRATION_SCRIPT ||
         budget.is_zero() || budget > MAX_TIME { return Err(VmError::InvalidInput); }
+    if snapshot.is_some_and(|s| !invoke || s.len() > RESULT_LIMIT) { return Err(VmError::InvalidInput); }
     let source = std::str::from_utf8(script).map_err(|_| VmError::InvalidInput)?;
     if abort.load(Ordering::Acquire) { return Err(VmError::Cancelled); }
     let start = Instant::now();
@@ -100,16 +137,31 @@ fn run_hook_controlled(script: &[u8], budget: Duration, invoke: bool, abort: Arc
     let signal = Arc::clone(&abort);
     runtime.set_interrupt_handler(Some(Box::new(move || signal.load(Ordering::Acquire) || start.elapsed() >= budget)));
     let context = Context::full(&runtime).map_err(|_| VmError::Init)?;
-    let result = context.with(|ctx| -> rquickjs::Result<String> {
-        let check: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
+    let result = context.with(|ctx| -> rquickjs::Result<(String, String)> {
+        let setup: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
+        let check: rquickjs::Function = setup.call((snapshot.is_some(), snapshot.unwrap_or("{}")))?;
         ctx.eval::<(), _>(source)?;
-        check.call((invoke,))
+        let values: rquickjs::Array = check.call((invoke,))?;
+        Ok((values.get::<String>(0)?, values.get::<String>(1)?))
     });
     if abort.load(Ordering::Acquire) { return Err(VmError::Cancelled); }
     if start.elapsed() >= budget { return Err(VmError::Deadline); }
-    let value = result.map_err(|_| VmError::Execution)?;
-    if value.len() > RESULT_LIMIT { return Err(VmError::ResultTooLarge); }
-    Ok(value)
+    let (result, storage) = result.map_err(|_| VmError::Execution)?;
+    if result.len() > RESULT_LIMIT || storage.len() > RESULT_LIMIT { return Err(VmError::ResultTooLarge); }
+    Ok((result, storage))
+}
+
+fn storage_frame(result: &str, storage: &str) -> Option<Vec<u8>> {
+    let result = result.as_bytes();
+    let storage = storage.as_bytes();
+    if result.is_empty() || result.len() > RESULT_LIMIT || storage.is_empty() || storage.len() > RESULT_LIMIT {
+        return None;
+    }
+    let mut frame = Vec::with_capacity(4 + result.len() + storage.len());
+    frame.extend_from_slice(&(result.len() as u32).to_be_bytes());
+    frame.extend_from_slice(result);
+    frame.extend_from_slice(storage);
+    Some(frame)
 }
 
 fn run_hook_check(script: &[u8], budget: Duration, invoke: bool) -> Result<bool, VmError> {
@@ -219,6 +271,26 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeStorageDiagnosticResult(
+    env: jni::JNIEnv, _this: jni::objects::JObject, script: jni::objects::JByteArray,
+    snapshot: jni::objects::JByteArray, token: jni::sys::jlong,
+) -> jni::sys::jbyteArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let len = env.get_array_length(&script).ok()? as usize;
+        let size = env.get_array_length(&snapshot).ok()? as usize;
+        if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) || !(1..=RESULT_LIMIT).contains(&size) { return None; }
+        let bytes = env.convert_byte_array(&script).ok()?;
+        let snapshot_bytes = env.convert_byte_array(&snapshot).ok()?;
+        let snapshot = std::str::from_utf8(&snapshot_bytes).ok()?;
+        let abort = job_signal(token)?;
+        let (result, storage) = run_hook_with_storage(&bytes, MAX_TIME, true, abort, Some(snapshot)).ok()?;
+        let frame = storage_frame(&result, &storage)?;
+        Some(env.byte_array_from_slice(&frame).ok()?.into_raw())
+    })).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeSelfTest(
     _env: jni::JNIEnv, _this: jni::objects::JObject,
 ) -> jni::sys::jboolean {
@@ -289,6 +361,24 @@ mod tests {
         abort.store(true, Ordering::Release);
         assert_eq!(worker.join().unwrap(), Err(VmError::Cancelled));
         assert_eq!(run_hook_result(b"myspoti.provide('audio.source',()=>null)", BUDGET, true), Ok("no-result".into()));
+    }
+
+    #[test]
+    fn storage_binding_is_optional_and_stages_changes() {
+        let script = b"myspoti.provide('audio.source',()=>{if(myspoti.storage.get('old')!==42)throw Error();myspoti.storage.remove('old');myspoti.storage.set('new',{ok:true});return null})";
+        let (result, storage) = run_hook_with_storage(script, BUDGET, true, Arc::new(AtomicBool::new(false)), Some(r#"{"old":"42"}"#)).unwrap();
+        let frame = storage_frame(&result, &storage).unwrap();
+        let len = u32::from_be_bytes(frame[..4].try_into().unwrap()) as usize;
+        assert_eq!(&frame[4..4+len], b"no-result");
+        assert_eq!(std::str::from_utf8(&frame[4+len..]).unwrap(), r#"{"new":"{\"ok\":true}"}"#);
+        assert!(run_hook_result(script, BUDGET, true).is_err());
+    }
+    #[test]
+    fn storage_frame_rejects_oversize_and_failure() {
+        assert!(storage_frame("no-result",&"x".repeat(65537)).is_none());
+        assert!(storage_frame("","{}").is_none());
+        let script = b"myspoti.provide('audio.source',()=>{myspoti.storage.set('key',1);throw Error()})";
+        assert!(run_hook_with_storage(script,BUDGET,true,Arc::new(AtomicBool::new(false)),Some("{}")).is_err());
     }
 
     #[test]

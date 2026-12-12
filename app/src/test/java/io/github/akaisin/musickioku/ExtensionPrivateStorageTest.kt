@@ -47,6 +47,28 @@ class ExtensionPrivateStorageTest{
         assertEquals("123",store.get(ns,"old"))
         assertEquals(9,store.keys(ns).size)
     }
+    @Test fun stagedCommitRejectsChangedOrClearedSnapshot(){
+        val store=ExtensionPrivateStorage(temp.newFolder())
+        store.set(ns,"key","1")
+        val base=store.snapshot(ns)
+        assertTrue(store.commit(ns,base,"""{"key":"2"}"""))
+        assertEquals("2",store.get(ns,"key"))
+        assertFalse(store.commit(ns,base,"""{"key":"3"}"""))
+        val next=store.snapshot(ns)
+        store.clear(ns)
+        store.set(ns,"key","2")
+        assertFalse(store.commit(ns,next,"""{"key":"4"}"""))
+        assertEquals("2",store.get(ns,"key"))
+    }
+    @Test fun malformedStagedStateNeverOverwrites(){
+        val store=ExtensionPrivateStorage(temp.newFolder())
+        store.set(ns,"key","1")
+        val base=store.snapshot(ns)
+        assertTrue(runCatching{store.commit(ns,base,"""{"key":{}}""")}.isFailure)
+        assertEquals("1",store.get(ns,"key"))
+        val other=ExtensionPrivateStorage.Namespace.of("other",ns.digest)
+        assertFalse(store.commit(other,base,"{}"))
+    }
     @Test fun rejectsDepthAndCorruptFiles(){
         val root=temp.newFolder()
         val store=ExtensionPrivateStorage(root)

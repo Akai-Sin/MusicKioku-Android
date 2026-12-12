@@ -162,7 +162,7 @@ internal fun ExtensionPreviewPanel(){
                         }}){Text("Validate execution request")}
                         if(approved){
                             val storageApproved=entry.fileName in storageApprovals
-                            Text(if(storageApproved)"Private storage: approved (inactive)" else "Private storage: not approved",
+                            Text(if(storageApproved)"Private storage: approved for hook tests" else "Private storage: not approved",
                                 style=MaterialTheme.typography.bodySmall)
                             TextButton(enabled=!busy,onClick={
                                 if(storageApproved)task{withContext(Dispatchers.IO){capabilities.revokeStorage(entry)};reload()}
@@ -208,7 +208,7 @@ internal fun ExtensionPreviewPanel(){
     registrationEntry?.let{entry->
         val invoke=invokeTest
         AlertDialog(onDismissRequest={registrationEntry=null},title={Text(if(invoke)"Run isolated hook test?" else "Run isolated registration check?")},
-            text={Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, files or account access. The bounded result is validated and discarded; no playback or activation."
+            text={Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, general file or account access. The bounded result is validated and discarded. If private storage is approved, a successful test may save its staged changes. No playback or activation."
                 else "Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")},
             confirmButton={TextButton(enabled=!busy,onClick={
                 registrationEntry=null
@@ -240,7 +240,7 @@ internal fun ExtensionPreviewPanel(){
     }
     storageReview?.let{entry->
         AlertDialog(onDismissRequest={storageReview=null},title={Text("Review private storage capability")},
-            text={Text("Approve up to 64 KiB of private key/value data for this exact extension package. This does not grant access to files, other extensions, or accounts. Storage is not connected to scripts yet.")},
+            text={Text("Approve up to 64 KiB of private key/value data for this exact extension package. This does not grant access to files, other extensions, or accounts. An explicit synthetic hook test may read and update this private data after a valid result.")},
             confirmButton={TextButton(enabled=!busy,onClick={
                 storageReview=null
                 task{withContext(Dispatchers.IO){capabilities.approveStorage(entry)};reload()}

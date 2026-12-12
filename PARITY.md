@@ -114,4 +114,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Isolated entry script registration | Explicit approved-package one-shot check, script hash and bounded IPC, host-free provide/onProvide subset and boolean result ([CI #107 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48995948856)) | Android device verification, atomic revocation/lifecycle, actual hook invocation, full host API, storage and source resolver integration |
 
-| Synthetic hook invocation and consent generation | Fixed synthetic track, bounded synchronous hook test with output discarded, digest/nonce guarded isolated IPC, invalidated leases on consent changes; CI pending | Real-device IPC verification, hard worker cancellation, typed authorized source result, host API, storage, activation and store |
+| Synthetic hook invocation and consent generation | Fixed synthetic track, bounded synchronous hook test with output discarded, digest/nonce guarded isolated IPC, invalidated leases on consent changes ([CI #108 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48997289437)) | Real-device IPC verification, hard worker cancellation, typed authorized source result, host API, storage, activation and store |
+
+| Typed extension source result foundation | Offline strict bounded direct FLAC/Opus candidate parser and exact confirmed library match; CI pending | Worker result transport, DNS/redirect/content verification, expiry enforcement, cancellation, host permissions, store and playback integration |

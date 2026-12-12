@@ -10,7 +10,7 @@ signer="$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -type f -name apksigner 2
 cargo ndk --version >/dev/null
 # cargo-ndk supplies the target-specific Clang/sysroot flags to bindgen.
 # libclang must be available on the build host, not on the Android device.
-(cd core && cargo test && cargo ndk --platform 26 -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release)
+(cd core && cargo test --locked && cargo ndk --platform 26 -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release --locked)
 gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
 "$signer" verify --verbose --print-certs app/build/outputs/apk/debug/app-debug.apk
 cp app/build/outputs/apk/debug/app-debug.apk MusicKioku.apk

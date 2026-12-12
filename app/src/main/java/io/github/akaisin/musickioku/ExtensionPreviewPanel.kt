@@ -19,8 +19,19 @@ internal fun ExtensionPreviewPanel(){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     val store=remember(context){ExtensionArchiveStore(File(context.noBackupFilesDir,"extension-packages"))}
+    val capabilities=remember(context,store){ExtensionCapabilityStore(context,store)}
+    var approvals by remember{mutableStateOf<Set<String>>(emptySet())}
+    var consentEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var prepared by remember{mutableStateOf<ExtensionPackage.Prepared?>(null)}
     var installed by remember{mutableStateOf<List<ExtensionArchiveStore.Entry>>(emptyList())}
+    suspend fun reload(){
+        val snapshot=withContext(Dispatchers.IO){
+            val entries=store.list()
+            entries to entries.filter(capabilities::approved).map{it.fileName}.toSet()
+        }
+        installed=snapshot.first
+        approvals=snapshot.second
+    }
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
     var probeResult by remember{mutableStateOf<String?>(null)}
@@ -38,7 +49,7 @@ internal fun ExtensionPreviewPanel(){
     }
     LaunchedEffect(store){
         busy=true
-        try{installed=withContext(Dispatchers.IO){store.list()}}
+        try{reload()}
         catch(e:CancellationException){throw e}
         catch(_:Exception){error="Extension storage unavailable."}
         finally{busy=false}
@@ -62,7 +73,7 @@ internal fun ExtensionPreviewPanel(){
             OutlinedButton(enabled=!busy,onClick={picker.launch(arrayOf("application/zip","application/x-zip-compressed","application/octet-stream"))}){
                 Text("Inspect extension")
             }
-            TextButton(enabled=!busy,onClick={task{installed=withContext(Dispatchers.IO){store.list()}}}){
+            TextButton(enabled=!busy,onClick={task{reload()}}){
                 Text("Verify")
             }
         }
@@ -102,6 +113,16 @@ internal fun ExtensionPreviewPanel(){
                         color=if(entry.preview==null)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         style=MaterialTheme.typography.bodySmall)
                     Text(entry.sha256,style=MaterialTheme.typography.bodySmall)
+                    val eligible=ExtensionCapabilityPolicy.key(entry,ExtensionCapabilityPolicy.AUDIO_SOURCE)!=null
+                    if(eligible){
+                        val approved=entry.fileName in approvals
+                        Text(if(approved)"Audio source hook: reviewed approval (inactive)" else "Audio source hook: not approved",
+                            style=MaterialTheme.typography.bodySmall)
+                        TextButton(enabled=!busy,onClick={
+                            if(approved)task{withContext(Dispatchers.IO){capabilities.revoke(entry.id)};reload()}
+                            else consentEntry=entry
+                        }){Text(if(approved)"Revoke approval" else "Review capability")}
+                    }else Text("No supported declared capability. Denied by default.",style=MaterialTheme.typography.bodySmall)
                 }
                 TextButton(enabled=!busy,onClick={removeEntry=entry}){Text("Remove")}
             }
@@ -115,18 +136,34 @@ internal fun ExtensionPreviewPanel(){
             confirmButton={TextButton(enabled=!busy&&candidate!=null,onClick={
                 confirmInstall=false
                 candidate?.let{selected->task{
-                    installed=withContext(Dispatchers.IO){store.install(selected);store.list()}
+                    withContext(Dispatchers.IO){
+                        val saved=store.install(selected)
+                        capabilities.revoke(saved.id)
+                    }
+                    reload()
                     prepared=null
                 }}
             }){Text("Store disabled")}},
             dismissButton={TextButton(onClick={confirmInstall=false}){Text("Cancel")}})
+    }
+    consentEntry?.let{entry->
+        AlertDialog(onDismissRequest={consentEntry=null},title={Text("Review audio source capability")},
+            text={Text("Record approval for the declared audio.source hook in this exact package. In a future runtime it may receive track metadata to suggest an authorized audio source. This does not activate the extension or grant network, file or account access. A different package requires new approval.")},
+            confirmButton={TextButton(enabled=!busy,onClick={
+                consentEntry=null
+                task{withContext(Dispatchers.IO){capabilities.approve(entry)};reload()}
+            }){Text("Record approval")}},
+            dismissButton={TextButton(onClick={consentEntry=null}){Text("Cancel")}})
     }
     removeEntry?.let{entry->
         AlertDialog(onDismissRequest={removeEntry=null},title={Text("Remove extension?")},
             text={Text(entry.preview?.name?:entry.id)},
             confirmButton={TextButton(enabled=!busy,onClick={
                 removeEntry=null
-                task{installed=withContext(Dispatchers.IO){store.remove(entry.fileName);store.list()}}
+                task{
+                    withContext(Dispatchers.IO){capabilities.revoke(entry.id);store.remove(entry.fileName)}
+                    reload()
+                }
             }){Text("Remove")}},
             dismissButton={TextButton(onClick={removeEntry=null}){Text("Cancel")}})
     }

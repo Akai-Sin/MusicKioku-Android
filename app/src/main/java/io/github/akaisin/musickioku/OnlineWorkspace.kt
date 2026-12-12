@@ -70,7 +70,9 @@ fun OnlineWorkspace(provider: String, page: String, spotify: SpotifyAccount) {
     }
     Text("$provider $page",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold,modifier=Modifier.padding(vertical=12.dp))
     if(page != "Home" && page != "Search") {
-        Text("Account library and likes are not connected yet.",color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(provider=="YouTube"&&page in setOf("Library","Liked songs","Playlists")){
+            YouTubeAuthorizationPanel(page,onOpen={open(Uri.parse(it))})
+        }else Text("Account library is unavailable on this page.",color=MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick={open(Uri.parse(if(provider=="YouTube")"https://music.youtube.com/library" else "https://open.spotify.com/collection"))}) {
             Text("Open official library")
         }

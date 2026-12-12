@@ -89,3 +89,5 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 | Spotify account library paging | Read-only saved songs and saved albums with explicit 20-item pages, refresh and official-service links; CI pending | Full desktop account parity, YouTube signed-in library, account edits, live OAuth and native playback |
 
 | YouTube authorized account transport | Official read-only Data API adapter and offline request/parser fixtures (CI pending) | Google OAuth registration and consent, account UI and live validation; not full Music-specific library parity |
+
+| YouTube OAuth authorization | Explicit Google Identity Services read-only consent, memory-only token and first-page account preview (CI pending) | Registered Android OAuth signing identity, live consent, paging and playlist items, full Music library parity |

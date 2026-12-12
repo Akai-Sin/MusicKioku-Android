@@ -9,6 +9,9 @@ import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Bundle
+import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
 import android.os.IBinder
 import android.os.Looper
 import android.os.Message
@@ -35,12 +38,22 @@ class ExtensionIsolationService:Service(){
         receiver=Messenger(Handler(thread.looper){message->
             if(message.what==ExtensionIsolationPolicy.PROBE){
                 val reply=message.replyTo
-                if(reply!=null){
+                val fields=message.peekData()
+                val version=fields?.getInt(ExtensionWorkerProtocol.PROTOCOL,-1)?:-1
+                val nonce=fields?.getString(ExtensionWorkerProtocol.NONCE)
+                // The explicit non-exported service is reachable by the app.
+                // Reject old/malformed messages before invoking native code.
+                if(reply!=null&&message.sendingUid>0&&message.sendingUid!=Process.myUid()&&
+                    ExtensionWorkerProtocol.valid(version,nonce)){
                     val denied=checkSelfPermission(Manifest.permission.INTERNET)==PackageManager.PERMISSION_DENIED
                     var flags=if(denied)ExtensionIsolationPolicy.INTERNET_DENIED else 0
                     // Fail closed if the isolated worker unexpectedly has internet permission.
                     if(denied&&NativeExtensionProbe.run())flags=flags or ExtensionIsolationPolicy.VM_OK
                     val response=Message.obtain(null,ExtensionIsolationPolicy.REPLY,Process.myUid(),flags)
+                    response.data=Bundle().apply{
+                        putInt(ExtensionWorkerProtocol.PROTOCOL,version)
+                        putString(ExtensionWorkerProtocol.NONCE,nonce)
+                    }
                     runCatching{reply.send(response)}
                 }
             }
@@ -57,12 +70,32 @@ class ExtensionIsolationService:Service(){
 /** Bind explicitly, accept only the fixed result, and release the binding
  * on timeout, cancellation, disconnect or completion. */
 internal object ExtensionIsolationProbe {
+    private val mutex=Mutex()
+    private val gate=ExtensionWorkerProtocol.Gate()
     suspend fun run(context:Context):Boolean=withContext(Dispatchers.Main.immediate){
+        if(!mutex.tryLock())return@withContext false
+        val session=ExtensionWorkerProtocol.Session(UUID.randomUUID().toString().replace("-",""))
+        if(!gate.begin(session)){
+            mutex.unlock()
+            return@withContext false
+        }
+        try{runSession(context,session)}finally{
+            gate.cancel(session)
+            mutex.unlock()
+        }
+    }
+
+    private suspend fun runSession(context:Context,session:ExtensionWorkerProtocol.Session):Boolean{
         val app=context.applicationContext
         val result=CompletableDeferred<Boolean>()
         val receiver=Messenger(Handler(Looper.getMainLooper()){message->
             if(message.what==ExtensionIsolationPolicy.REPLY){
-                result.complete(ExtensionIsolationPolicy.verified(Process.myUid(),message.arg1,message.arg2))
+                val fields=message.peekData()
+                if(session.accepts(fields?.getInt(ExtensionWorkerProtocol.PROTOCOL,-1)?:-1,
+                        fields?.getString(ExtensionWorkerProtocol.NONCE),message.sendingUid,message.arg1,
+                        Process.myUid(),message.arg2)&&gate.finish(session)){
+                    result.complete(true)
+                }
             }
             true
         })
@@ -72,6 +105,10 @@ internal object ExtensionIsolationProbe {
                 try{
                     val request=Message.obtain(null,ExtensionIsolationPolicy.PROBE)
                     request.replyTo=receiver
+                    request.data=Bundle().apply{
+                        putInt(ExtensionWorkerProtocol.PROTOCOL,session.version)
+                        putString(ExtensionWorkerProtocol.NONCE,session.nonce)
+                    }
                     Messenger(binder).send(request)
                 }catch(_:Exception){result.complete(false)}
             }
@@ -82,8 +119,8 @@ internal object ExtensionIsolationProbe {
         val bound=try{
             app.bindService(Intent(app,ExtensionIsolationService::class.java),connection,Context.BIND_AUTO_CREATE)
         }catch(_:Exception){false}
-        if(!bound)return@withContext false
-        try{withTimeoutOrNull(5000){result.await()}?:false}
+        if(!bound)return false
+        return try{withTimeoutOrNull(ExtensionWorkerProtocol.TIMEOUT_MS){result.await()}?:false}
         finally{
             result.cancel()
             runCatching{app.unbindService(connection)}

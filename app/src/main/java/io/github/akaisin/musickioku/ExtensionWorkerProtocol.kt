@@ -1,0 +1,37 @@
+package io.github.akaisin.musickioku
+
+/** Fixed diagnostic protocol; no arbitrary code, paths or metadata.
+ * Request and reply are correlated by a fresh client nonce. */
+internal object ExtensionWorkerProtocol {
+    const val VERSION=1
+    const val TIMEOUT_MS=5000L
+    const val NONCE="nonce"
+    const val PROTOCOL="protocol"
+    private val noncePattern=Regex("[0-9a-f]{32}")
+    fun valid(version:Int,nonce:String?):Boolean=
+        version==VERSION&&nonce!=null&&noncePattern.matches(nonce)
+
+    data class Session(val nonce:String,val version:Int=VERSION){
+        init{require(valid(version,nonce))}
+        fun accepts(version:Int,nonce:String?,sendingUid:Int,reportedUid:Int,hostUid:Int,flags:Int):Boolean =
+            valid(version,nonce)&&this.version==version&&this.nonce==nonce&&
+                sendingUid==reportedUid&&ExtensionIsolationPolicy.verified(hostUid,reportedUid,flags)
+    }
+
+    /** A consumed request cannot be replayed; only one outstanding job.
+     * Owner confines calls to one thread. */
+    class Gate {
+        private var pending:Session?=null
+        fun begin(session:Session):Boolean{
+            if(pending!=null)return false
+            pending=session
+            return true
+        }
+        fun finish(session:Session):Boolean{
+            if(pending!=session)return false
+            pending=null
+            return true
+        }
+        fun cancel(session:Session):Boolean=finish(session)
+    }
+}

@@ -35,6 +35,7 @@ internal fun ExtensionPreviewPanel(){
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
     var probeResult by remember{mutableStateOf<String?>(null)}
+    var probeJob by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
     var confirmInstall by remember{mutableStateOf(false)}
     var removeEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     fun task(work:suspend ()->Unit){
@@ -77,12 +78,24 @@ internal fun ExtensionPreviewPanel(){
                 Text("Verify")
             }
         }
-        TextButton(enabled=!busy,onClick={task{
-            probeResult=null
-            probeResult=if(ExtensionIsolationProbe.run(context))
-                "Isolation probe passed: separate UID, internet permission denied, QuickJS self-test."
-            else "Isolation probe failed or timed out. Extensions remain disabled."
-        }}){Text("Test isolated runtime")}
+        Row{
+            TextButton(enabled=!busy,onClick={
+                busy=true;error="";probeResult=null
+                probeJob=scope.launch{
+                    try{
+                        probeResult=if(ExtensionIsolationProbe.run(context))
+                            "Isolation probe passed: separate UID, denied Internet, correlated QuickJS response."
+                        else "Isolation probe failed or timed out. Extensions remain disabled."
+                    }catch(e:CancellationException){throw e}
+                    catch(_:Exception){probeResult="Isolation probe failed."}
+                    finally{busy=false;probeJob=null}
+                }
+            }){Text("Test isolated runtime")}
+            if(probeJob!=null)TextButton(onClick={
+                probeResult="Diagnostic cancelled. Extensions remain disabled."
+                probeJob?.cancel()
+            }){Text("Cancel")}
+        }
         probeResult?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)

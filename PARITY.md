@@ -106,4 +106,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Isolated extension process foundation | Non-exported isolated service, fixed host-free JNI probe, distinct UID and denied internet permission check, bounded client wait and unbind ([CI #103 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48957809157)) | Device/instrumentation verification, isolated worker lifecycle and capability protocol for untrusted scripts, host API and activation |
 
-| Extension capability consent and dependency lock | Exact CI-resolved Cargo.lock, --locked builds, explicit hash-bound inactive audio.source approval and revocation; CI pending | Runtime enforcement, worker protocol, Android isolation validation, network/storage permissions, store and authorized sources |
+| Extension capability consent and dependency lock | Exact CI-resolved Cargo.lock, --locked builds, explicit hash-bound inactive audio.source approval and revocation ([CI #104 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48962315456)) | Runtime enforcement, worker protocol, Android isolation validation, network/storage permissions, store and authorized sources |
+
+| Extension worker protocol foundation | Versioned nonce-correlated fixed diagnostic, Binder UID check, single-flight client, cancellation and stale-reply guard; CI pending | Actual device IPC validation, capability-bound script input, native job cancellation, host permissions and activation |

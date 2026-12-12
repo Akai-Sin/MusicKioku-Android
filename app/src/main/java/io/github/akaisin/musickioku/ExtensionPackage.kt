@@ -54,7 +54,7 @@ internal object ExtensionPackage {
     }
     internal fun digest(bytes:ByteArray):String=MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString(""){ "%02x".format(Locale.ROOT,it.toInt() and 255) }
-    private data class Parsed(val preview:Preview,val script:ByteArray)
+    private data class Parsed(val preview:Preview,val script:ByteArray,val manifest:JSONObject)
     internal fun prepare(input:InputStream):Prepared{
         val archive=readBounded(input,MAX_ARCHIVE)
         return Prepared(parse(archive).preview,digest(archive),archive)
@@ -69,6 +69,15 @@ internal object ExtensionPackage {
         require(parsed.preview==prepared.preview){"Manifest mismatch."}
         return parsed.script
     }
+    /** Read setting definitions only from the same verified package bytes. */
+    internal fun settings(prepared:Prepared):List<ExtensionSettings.Definition>{
+        val bytes=prepared.snapshot()
+        require(digest(bytes)==prepared.sha256)
+        val parsed=parse(bytes)
+        require(parsed.preview==prepared.preview)
+        return ExtensionSettings.definitions(parsed.manifest)
+    }
+
     private fun parse(archive:ByteArray):Parsed{
         val seen=HashSet<String>()
         val files=LinkedHashMap<String,ByteArray>()
@@ -135,6 +144,6 @@ internal object ExtensionPackage {
             }
         }
         return Parsed(Preview(id,name,field(json,"version",128),field(json,"author",200),
-            field(json,"description",4000),main,hooks.toList(),settings?.length()?:0,files.size,hooks.isEmpty()),script)
+            field(json,"description",4000),main,hooks.toList(),settings?.length()?:0,files.size,hooks.isEmpty()),script,json)
     }
 }

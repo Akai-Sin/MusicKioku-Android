@@ -21,6 +21,8 @@ internal fun ExtensionPreviewPanel(){
     val store=remember(context){ExtensionArchiveStore(File(context.noBackupFilesDir,"extension-packages"))}
     val capabilities=remember(context,store){ExtensionCapabilityStore(context,store)}
     val privateStorage=remember(context){ExtensionPrivateStorage(File(context.noBackupFilesDir,"extension-storage"))}
+    val settingsStore=remember(context,store){ExtensionSettings(File(context.noBackupFilesDir,"extension-settings"),store)}
+    var settingsEditor by remember{mutableStateOf<ExtensionSettings.Editor?>(null)}
     var storageApprovals by remember{mutableStateOf<Set<String>>(emptySet())}
     var storageReview by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var storageClear by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
@@ -142,6 +144,9 @@ internal fun ExtensionPreviewPanel(){
                         color=if(entry.preview==null)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         style=MaterialTheme.typography.bodySmall)
                     Text(entry.sha256,style=MaterialTheme.typography.bodySmall)
+                    if((entry.preview?.settingsCount?:0)>0)TextButton(enabled=!busy,onClick={task{
+                        settingsEditor=withContext(Dispatchers.IO){settingsStore.open(entry)}
+                    }}){Text("Configure")}
                     val eligible=ExtensionCapabilityPolicy.key(entry,ExtensionCapabilityPolicy.AUDIO_SOURCE)!=null
                     if(eligible){
                         val approved=entry.fileName in approvals
@@ -186,6 +191,13 @@ internal fun ExtensionPreviewPanel(){
                 }
             }
         }
+    }
+    settingsEditor?.let{editor->
+        ExtensionSettingsPanel(editor,busy,onSave={drafts->task{
+            val saved=withContext(Dispatchers.IO){settingsStore.save(editor,drafts)}
+            check(saved){"Settings changed; reopen editor."}
+            settingsEditor=null
+        }},onClose={settingsEditor=null})
     }
     if(confirmInstall){
         val candidate=prepared
@@ -260,13 +272,14 @@ internal fun ExtensionPreviewPanel(){
     }
     removeEntry?.let{entry->
         AlertDialog(onDismissRequest={removeEntry=null},title={Text("Remove extension?")},
-            text={Text((entry.preview?.name?:entry.id)+" and its private key/value data.")},
+            text={Text((entry.preview?.name?:entry.id)+" and its private key/value data and configuration.")},
             confirmButton={TextButton(enabled=!busy,onClick={
                 removeEntry=null
                 task{
                     withContext(Dispatchers.IO){
                         capabilities.revoke(entry.id)
                         privateStorage.clear(ExtensionPrivateStorage.Namespace.of(entry.id,entry.sha256))
+                        settingsStore.clear(entry)
                         store.remove(entry.fileName)
                     }
                     reload()

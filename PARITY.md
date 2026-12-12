@@ -124,4 +124,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Private extension storage foundation | Host-only digest-scoped JSON key/value store, separate inactive storage consent, bounded atomic persistence and clear/remove UI ([CI #112 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49012484510)) | JavaScript storage bindings, staged IPC changes and revocation-aware commits, Android device tests, host API, store and playback |
 
-| Optional JavaScript storage binding | Approved synthetic invocation only, private staged storage map, bounded framed output, original consent lease and snapshot/revision-checked atomic commit; CI pending | Actual Android IPC validation, late cancellation boundary, scoped settings and host APIs, store, source activation |
+| Optional JavaScript storage binding | Approved synthetic invocation only, private staged storage map, bounded framed output, original consent lease and snapshot/revision-checked atomic commit ([CI #113 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49016480297)) | Actual Android IPC validation, late cancellation boundary, scoped settings and host APIs, store, source activation |
+
+| Manifest-defined settings foundation | Verified package definitions, toggle/choice/text/number editor and separate digest-scoped atomic persistence; CI pending | Approved settings JS snapshot, secret handling, button events, script writes, Android device validation, host API, store and source activation |

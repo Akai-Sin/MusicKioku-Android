@@ -120,4 +120,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Bounded diagnostic result transport | Synthetic UTF-8 result up to 64 KiB through correlated IPC, typed host validation, consent recheck, discarded result and client cancellation ([CI #110 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49000652886)) | Native cancellation signal, device validation, actual source integration, expiry/network verification, storage and host API |
 
-| Cooperative native cancellation | Session/UID-owned control messages on separate looper, native monotonic job token and atomic interrupt flag, lifecycle cleanup, stale-reply suppression; CI pending | Android device validation, hard termination and active revocation signaling, storage capability, host API and source integration |
+| Cooperative native cancellation | Session/UID-owned control messages on separate looper, native monotonic job token and atomic interrupt flag, lifecycle cleanup, stale-reply suppression ([CI #111 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49008758716)) | Android device validation, hard termination and active revocation signaling, storage capability, host API and source integration |
+
+| Private extension storage foundation | Host-only digest-scoped JSON key/value store, separate inactive storage consent, bounded atomic persistence and clear/remove UI; CI pending | JavaScript storage bindings, staged IPC changes and revocation-aware commits, Android device tests, host API, store and playback |

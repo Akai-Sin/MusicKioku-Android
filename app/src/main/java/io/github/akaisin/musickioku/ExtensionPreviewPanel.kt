@@ -20,6 +20,10 @@ internal fun ExtensionPreviewPanel(){
     val scope=rememberCoroutineScope()
     val store=remember(context){ExtensionArchiveStore(File(context.noBackupFilesDir,"extension-packages"))}
     val capabilities=remember(context,store){ExtensionCapabilityStore(context,store)}
+    val privateStorage=remember(context){ExtensionPrivateStorage(File(context.noBackupFilesDir,"extension-storage"))}
+    var storageApprovals by remember{mutableStateOf<Set<String>>(emptySet())}
+    var storageReview by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
+    var storageClear by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var approvals by remember{mutableStateOf<Set<String>>(emptySet())}
     var consentEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var registrationEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
@@ -30,10 +34,12 @@ internal fun ExtensionPreviewPanel(){
     suspend fun reload(){
         val snapshot=withContext(Dispatchers.IO){
             val entries=store.list()
-            entries to entries.filter(capabilities::approved).map{it.fileName}.toSet()
+            Triple(entries,entries.filter(capabilities::approved).map{it.fileName}.toSet(),
+                entries.filter(capabilities::storageApproved).map{it.fileName}.toSet())
         }
         installed=snapshot.first
         approvals=snapshot.second
+        storageApprovals=snapshot.third
         requestStatus=null
     }
     var busy by remember{mutableStateOf(false)}
@@ -155,6 +161,13 @@ internal fun ExtensionPreviewPanel(){
                             requestStatus=entry.fileName to status
                         }}){Text("Validate execution request")}
                         if(approved){
+                            val storageApproved=entry.fileName in storageApprovals
+                            Text(if(storageApproved)"Private storage: approved (inactive)" else "Private storage: not approved",
+                                style=MaterialTheme.typography.bodySmall)
+                            TextButton(enabled=!busy,onClick={
+                                if(storageApproved)task{withContext(Dispatchers.IO){capabilities.revokeStorage(entry)};reload()}
+                                else storageReview=entry
+                            }){Text(if(storageApproved)"Revoke storage approval" else "Review storage capability")}
                             TextButton(enabled=!busy,onClick={invokeTest=false;registrationEntry=entry}){
                                 Text("Test hook registration")
                             }
@@ -167,7 +180,10 @@ internal fun ExtensionPreviewPanel(){
                         }
                     }else Text("No supported declared capability. Denied by default.",style=MaterialTheme.typography.bodySmall)
                 }
-                TextButton(enabled=!busy,onClick={removeEntry=entry}){Text("Remove")}
+                Column{
+                    TextButton(enabled=!busy,onClick={removeEntry=entry}){Text("Remove")}
+                    TextButton(enabled=!busy,onClick={storageClear=entry}){Text("Clear data")}
+                }
             }
         }
     }
@@ -222,13 +238,37 @@ internal fun ExtensionPreviewPanel(){
             }){Text("Record approval")}},
             dismissButton={TextButton(onClick={consentEntry=null}){Text("Cancel")}})
     }
+    storageReview?.let{entry->
+        AlertDialog(onDismissRequest={storageReview=null},title={Text("Review private storage capability")},
+            text={Text("Approve up to 64 KiB of private key/value data for this exact extension package. This does not grant access to files, other extensions, or accounts. Storage is not connected to scripts yet.")},
+            confirmButton={TextButton(enabled=!busy,onClick={
+                storageReview=null
+                task{withContext(Dispatchers.IO){capabilities.approveStorage(entry)};reload()}
+            }){Text("Record approval")}},
+            dismissButton={TextButton(onClick={storageReview=null}){Text("Cancel")}})
+    }
+    storageClear?.let{entry->
+        AlertDialog(onDismissRequest={storageClear=null},title={Text("Clear extension data?")},
+            text={Text("Delete private key/value data for this exact package. The ZIP will remain stored.")},
+            confirmButton={TextButton(enabled=!busy,onClick={
+                storageClear=null
+                task{withContext(Dispatchers.IO){
+                    privateStorage.clear(ExtensionPrivateStorage.Namespace.of(entry.id,entry.sha256))
+                };reload()}
+            }){Text("Clear data")}},
+            dismissButton={TextButton(onClick={storageClear=null}){Text("Cancel")}})
+    }
     removeEntry?.let{entry->
         AlertDialog(onDismissRequest={removeEntry=null},title={Text("Remove extension?")},
-            text={Text(entry.preview?.name?:entry.id)},
+            text={Text((entry.preview?.name?:entry.id)+" and its private key/value data.")},
             confirmButton={TextButton(enabled=!busy,onClick={
                 removeEntry=null
                 task{
-                    withContext(Dispatchers.IO){capabilities.revoke(entry.id);store.remove(entry.fileName)}
+                    withContext(Dispatchers.IO){
+                        capabilities.revoke(entry.id)
+                        privateStorage.clear(ExtensionPrivateStorage.Namespace.of(entry.id,entry.sha256))
+                        store.remove(entry.fileName)
+                    }
                     reload()
                 }
             }){Text("Remove")}},

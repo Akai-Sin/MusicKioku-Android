@@ -12,6 +12,40 @@ internal class ExtensionCapabilityStore(context:Context,private val archives:Ext
             runCatching{prefs.getBoolean(it,false)}.getOrDefault(false)
         }
 
+    private fun storageKey(entry:ExtensionArchiveStore.Entry):String?=
+        ExtensionCapabilityPolicy.key(entry,ExtensionCapabilityPolicy.AUDIO_SOURCE)?.let{"$it:storage"}
+
+    fun storageApproved(entry:ExtensionArchiveStore.Entry):Boolean=
+        approved(entry)&&storageKey(entry)?.let{key->
+            runCatching{prefs.getBoolean(key,false)}.getOrDefault(false)
+        }==true
+
+    fun approveStorage(entry:ExtensionArchiveStore.Entry){
+        archives.verifiedSnapshot(entry)
+        val key=storageKey(entry)?:error("Storage unavailable.")
+        epochs.invalidate(entry.id){
+            check(approved(entry)){"Audio source capability not approved."}
+            check(prefs.edit().putBoolean(key,true).commit()){"Could not approve storage."}
+        }
+    }
+
+    fun revokeStorage(entry:ExtensionArchiveStore.Entry){
+        val key=storageKey(entry)?:error("Storage unavailable.")
+        epochs.invalidate(entry.id){
+            check(prefs.edit().remove(key).commit()){"Could not revoke storage."}
+        }
+    }
+
+    /** Host-owned access. Never pass the namespace or file path to JavaScript.
+     * Capture a lease before verifying the archive and check again on access. */
+    fun <T> withStorage(entry:ExtensionArchiveStore.Entry,action:(ExtensionPrivateStorage.Namespace)->T):T?{
+        val lease=epochs.lease(entry.id){storageApproved(entry)}?:return null
+        archives.verifiedSnapshot(entry)
+        return epochs.ifCurrent(lease,{storageApproved(entry)}){
+            action(ExtensionPrivateStorage.Namespace.of(entry.id,entry.sha256))
+        }
+    }
+
     /** Prepare verified bytes for review or explicit isolated registration check. */
     fun prepareRequest(entry:ExtensionArchiveStore.Entry):ExtensionExecutionRequest=
         ExtensionExecutionRequest.prepare(archives,entry,::approved)

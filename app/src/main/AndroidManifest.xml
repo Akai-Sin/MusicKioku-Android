@@ -14,6 +14,9 @@
                 <data android:scheme="io.github.akaisin.musickioku.spotify" android:host="callback"/>
             </intent-filter>
         </activity>
+        <!-- Inert isolation probe; never accepts extension scripts or credentials. -->
+        <service android:name=".ExtensionIsolationService" android:exported="false"
+            android:isolatedProcess="true" android:process=":extension_isolated" />
         <service android:name=".PlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback">
             <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
         </service>

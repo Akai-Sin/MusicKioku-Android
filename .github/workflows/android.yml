@@ -61,6 +61,14 @@ jobs:
           bash scripts/test-jvm.sh
       - name: Build and verify debug APK
         run: bash scripts/build-apk.sh
+      # Capture Cargo's actual resolved lockfile for synchronization; no write access in CI.
+      - name: Upload resolved Rust lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: resolved-rust-lockfile
+          path: core/Cargo.lock
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload test APK
         uses: actions/upload-artifact@v4
         with:

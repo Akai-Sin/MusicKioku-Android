@@ -23,6 +23,7 @@ internal fun ExtensionPreviewPanel(){
     var installed by remember{mutableStateOf<List<ExtensionArchiveStore.Entry>>(emptyList())}
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
+    var probeResult by remember{mutableStateOf<String?>(null)}
     var confirmInstall by remember{mutableStateOf(false)}
     var removeEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     fun task(work:suspend ()->Unit){
@@ -65,6 +66,13 @@ internal fun ExtensionPreviewPanel(){
                 Text("Verify")
             }
         }
+        TextButton(enabled=!busy,onClick={task{
+            probeResult=null
+            probeResult=if(ExtensionIsolationProbe.run(context))
+                "Isolation probe passed: separate UID, internet permission denied, QuickJS self-test."
+            else "Isolation probe failed or timed out. Extensions remain disabled."
+        }}){Text("Test isolated runtime")}
+        probeResult?.let{Text(it,style=MaterialTheme.typography.bodySmall)}
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
         prepared?.let{candidate->

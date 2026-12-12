@@ -1,6 +1,6 @@
 //! Host-free QuickJS execution foundation.
 //! Mirrors the pinned desktop runtime's Runtime/Context/interrupt mechanism.
-//! No loader, host function, filesystem, HTTP, JNI or package activation.
+//! No loader, host function, filesystem, HTTP or package activation.
 //! A VM is fresh for each invocation. This is not an OS security boundary.
 use rquickjs::{Context, Runtime};
 use std::time::{Duration, Instant};
@@ -42,6 +42,19 @@ pub(crate) fn evaluate_string(script: &str, budget: Duration) -> Result<String, 
         return Err(VmError::ResultTooLarge);
     }
     Ok(value)
+}
+
+// Only the fixed probe is exposed to Android; arbitrary scripts are not
+// accepted through JNI or IPC until the permission/worker design is ready.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeSelfTest(
+    _env: jni::JNIEnv, _this: jni::objects::JObject,
+) -> jni::sys::jboolean {
+    let ok = std::panic::catch_unwind(|| {
+        evaluate_string("String(6*7)", Duration::from_secs(1)).as_deref() == Ok("42")
+    }).unwrap_or(false);
+    if ok { jni::sys::JNI_TRUE } else { jni::sys::JNI_FALSE }
 }
 
 #[cfg(test)]

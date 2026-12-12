@@ -54,12 +54,22 @@ internal object ExtensionPackage {
     }
     internal fun digest(bytes:ByteArray):String=MessageDigest.getInstance("SHA-256")
         .digest(bytes).joinToString(""){ "%02x".format(Locale.ROOT,it.toInt() and 255) }
+    private data class Parsed(val preview:Preview,val script:ByteArray)
     internal fun prepare(input:InputStream):Prepared{
         val archive=readBounded(input,MAX_ARCHIVE)
-        return Prepared(parse(archive),digest(archive),archive)
+        return Prepared(parse(archive).preview,digest(archive),archive)
     }
     internal fun inspect(input:InputStream):Preview=prepare(input).preview
-    private fun parse(archive:ByteArray):Preview{
+    /** Re-read the exact immutable snapshot using the same validated ZIP parser.
+     * No paths are extracted and no additional files are exposed. */
+    internal fun entryScript(prepared:Prepared):ByteArray{
+        val bytes=prepared.snapshot()
+        require(digest(bytes)==prepared.sha256){"Package digest mismatch."}
+        val parsed=parse(bytes)
+        require(parsed.preview==prepared.preview){"Manifest mismatch."}
+        return parsed.script
+    }
+    private fun parse(archive:ByteArray):Parsed{
         val seen=HashSet<String>()
         val files=LinkedHashMap<String,ByteArray>()
         var total=0
@@ -124,7 +134,7 @@ internal object ExtensionPackage {
                     field(setting,"type",64).isNotBlank()&&field(setting,"label",200).isNotBlank()){"Invalid setting definition."}
             }
         }
-        return Preview(id,name,field(json,"version",128),field(json,"author",200),
-            field(json,"description",4000),main,hooks.toList(),settings?.length()?:0,files.size,hooks.isEmpty())
+        return Parsed(Preview(id,name,field(json,"version",128),field(json,"author",200),
+            field(json,"description",4000),main,hooks.toList(),settings?.length()?:0,files.size,hooks.isEmpty()),script)
     }
 }

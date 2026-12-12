@@ -12,6 +12,10 @@ internal class ExtensionCapabilityStore(context:Context,private val archives:Ext
             runCatching{prefs.getBoolean(it,false)}.getOrDefault(false)
         }
 
+    /** Review-only preparation. No script is sent to the isolated process yet. */
+    fun prepareRequest(entry:ExtensionArchiveStore.Entry):ExtensionExecutionRequest=
+        ExtensionExecutionRequest.prepare(archives,entry,::approved)
+
     fun approve(entry:ExtensionArchiveStore.Entry){
         val verified=archives.list().singleOrNull{
             it.fileName==entry.fileName&&it.id==entry.id&&it.sha256==entry.sha256

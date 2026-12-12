@@ -34,6 +34,21 @@ internal class ExtensionArchiveStore(private val root:File){
         }
     }
 
+    /** Load only the requested current archive, verifying its exact ID and digest.
+     * Snapshot remains private to the caller and is never extracted to disk. */
+    fun verifiedSnapshot(entry:Entry):ExtensionPackage.Prepared = synchronized(lock){
+        val match=pattern.matchEntire(entry.fileName)?:error("Invalid package identity.")
+        val (id,digest)=match.destructured
+        require(id==entry.id&&digest==entry.sha256&&entry.preview!=null){"Package identity mismatch."}
+        val file=File(root,entry.fileName)
+        require(!Files.isSymbolicLink(file.toPath())&&file.isFile){"Package unavailable."}
+        val prepared=file.inputStream().use{ExtensionPackage.prepare(it)}
+        require(prepared.sha256==digest&&identity(prepared.preview.id)==id&&prepared.preview==entry.preview){
+            "Package changed or failed integrity verification."
+        }
+        prepared
+    }
+
     fun install(prepared:ExtensionPackage.Prepared):Entry = synchronized(lock){
         val bytes=prepared.snapshot()
         val checked=ExtensionPackage.prepare(ByteArrayInputStream(bytes))

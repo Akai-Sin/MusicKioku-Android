@@ -108,4 +108,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Extension capability consent and dependency lock | Exact CI-resolved Cargo.lock, --locked builds, explicit hash-bound inactive audio.source approval and revocation ([CI #104 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48962315456)) | Runtime enforcement, worker protocol, Android isolation validation, network/storage permissions, store and authorized sources |
 
-| Extension worker protocol foundation | Versioned nonce-correlated fixed diagnostic, Binder UID check, single-flight client, cancellation and stale-reply guard; CI pending | Actual device IPC validation, capability-bound script input, native job cancellation, host permissions and activation |
+| Extension worker protocol foundation | Versioned nonce-correlated fixed diagnostic, Binder UID check, single-flight client, cancellation and stale-reply guard ([CI #105 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/48963584314)) | Actual device IPC validation, capability-bound script input, native job cancellation, host permissions and activation |
+
+| Capability-bound request preparation | Current archive/consent revalidation, exact manifest entry bytes, archive and script hashes, fresh nonce, bounded immutable host-only request; CI pending | Revocation-aware dispatch and result gate, isolated JNI/IPC execution, desktop hook registration, device validation and host API |

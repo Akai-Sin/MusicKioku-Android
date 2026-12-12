@@ -22,6 +22,7 @@ internal fun ExtensionPreviewPanel(){
     val capabilities=remember(context,store){ExtensionCapabilityStore(context,store)}
     var approvals by remember{mutableStateOf<Set<String>>(emptySet())}
     var consentEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
+    var requestStatus by remember{mutableStateOf<Pair<String,String>?>(null)}
     var prepared by remember{mutableStateOf<ExtensionPackage.Prepared?>(null)}
     var installed by remember{mutableStateOf<List<ExtensionArchiveStore.Entry>>(emptyList())}
     suspend fun reload(){
@@ -31,6 +32,7 @@ internal fun ExtensionPreviewPanel(){
         }
         installed=snapshot.first
         approvals=snapshot.second
+        requestStatus=null
     }
     var busy by remember{mutableStateOf(false)}
     var error by remember{mutableStateOf("")}
@@ -135,6 +137,18 @@ internal fun ExtensionPreviewPanel(){
                             if(approved)task{withContext(Dispatchers.IO){capabilities.revoke(entry.id)};reload()}
                             else consentEntry=entry
                         }){Text(if(approved)"Revoke approval" else "Review capability")}
+                        if(approved)TextButton(enabled=!busy,onClick={task{
+                            requestStatus=null
+                            val status=withContext(Dispatchers.IO){
+                                val request=capabilities.prepareRequest(entry)
+                                check(request.stillApproved(store,entry,capabilities::approved))
+                                "Request ready: ${request.scriptSize} bytes; verified package and capability. Not executed."
+                            }
+                            requestStatus=entry.fileName to status
+                        }}){Text("Validate execution request")}
+                        requestStatus?.takeIf{it.first==entry.fileName}?.let{
+                            Text(it.second,style=MaterialTheme.typography.bodySmall)
+                        }
                     }else Text("No supported declared capability. Denied by default.",style=MaterialTheme.typography.bodySmall)
                 }
                 TextButton(enabled=!busy,onClick={removeEntry=entry}){Text("Remove")}

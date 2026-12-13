@@ -23,6 +23,7 @@ internal fun ExtensionPreviewPanel(){
     val privateStorage=remember(context){ExtensionPrivateStorage(File(context.noBackupFilesDir,"extension-storage"))}
     val settingsStore=remember(context,store){ExtensionSettings(File(context.noBackupFilesDir,"extension-settings"),store)}
     var settingsEditor by remember{mutableStateOf<ExtensionSettings.Editor?>(null)}
+    var eventReview by remember{mutableStateOf<Pair<ExtensionArchiveStore.Entry,String>?>(null)}
     var storageApprovals by remember{mutableStateOf<Set<String>>(emptySet())}
     var storageReview by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var storageClear by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
@@ -201,7 +202,31 @@ internal fun ExtensionPreviewPanel(){
             }
             check(saved){"Settings changed; reopen editor."}
             settingsEditor=null
-        }},onClose={settingsEditor=null})
+        }},onClose={settingsEditor=null},canTest=editor.entry.fileName in approvals,onTest={key->
+            eventReview=editor.entry to key
+            settingsEditor=null
+        })
+    }
+    eventReview?.let{(entry,key)->
+        AlertDialog(onDismissRequest={eventReview=null},title={Text("Run setting event test?")},
+            text={Text("Send this declared setting event and saved ordinary configuration to the reviewed extension in a fresh isolated runtime. No storage writes, configuration writes, network, credentials or playback. The package stays disabled.")},
+            confirmButton={TextButton(enabled=!busy,onClick={
+                eventReview=null
+                if(!busy){
+                    busy=true;error="";requestStatus=null;activeHookFile=entry.fileName
+                    hookJob=scope.launch{
+                        try{
+                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,
+                                invoke=true,includeSettings=true,eventKey=key)
+                            requestStatus=entry.fileName to if(ok)"Setting event handled. Extension not activated."
+                                else "Event unhandled, invalid, timed out or approval changed."
+                        }catch(e:CancellationException){throw e}
+                        catch(_:Exception){requestStatus=entry.fileName to "Setting event test failed."}
+                        finally{busy=false;hookJob=null;activeHookFile=null}
+                    }
+                }
+            }){Text("Run event test")}},
+            dismissButton={TextButton(onClick={eventReview=null}){Text("Cancel")}})
     }
     if(confirmInstall){
         val candidate=prepared

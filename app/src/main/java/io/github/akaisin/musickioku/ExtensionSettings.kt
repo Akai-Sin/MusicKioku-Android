@@ -5,8 +5,9 @@ import org.json.JSONTokener
 import java.io.File
 
 /** Host-side editor for a conservative subset of desktop SettingDef.
- * Secret/button/unknown definitions remain visible but cannot be edited or
- * dispatched. Only explicitly approved ordinary-value snapshots are transferred to the isolated worker. */
+ * Secret/unknown definitions cannot be edited or dispatched. Buttons may
+ * be explicitly tested without activating the extension. Only approved
+ * ordinary-value snapshots are transferred to the isolated worker. */
 internal class ExtensionSettings(root:File,private val archives:ExtensionArchiveStore){
     data class Definition(val key:String,val kind:String,val label:String,
         val description:String,val options:List<String>,val defaultValue:String?,val supported:Boolean)
@@ -71,6 +72,22 @@ internal class ExtensionSettings(root:File,private val archives:ExtensionArchive
         return obj.toString().also{
             require(it.toByteArray(Charsets.UTF_8).size in 1..ExtensionPrivateStorage.MAX_BYTES)
         }
+    }
+
+    /** Desktop setting event shape; value always comes from the verified
+     * saved editor, never an arbitrary caller-supplied value or secret. */
+    fun diagnosticEvent(editor:Editor,key:String):String{
+        val def=editor.definitions.singleOrNull{it.key==key}?:error("Unknown setting")
+        require(def.supported||def.kind=="button")
+        val value:Any=if(def.kind=="button")JSONObject.NULL else {
+            val saved=editor.values.getValue(key)
+            require(valid(def,saved))
+            if(def.kind=="toggle")saved=="true" else saved
+        }
+        return JSONObject().put("key",key).put("value",value)
+            .put("pressed",def.kind=="button").toString().also{
+                require(it.toByteArray(Charsets.UTF_8).size in 1..8192)
+            }
     }
 
     /** Validate the complete staged scalar object against the exact editor

@@ -92,6 +92,23 @@ class ExtensionSettingsTest{
         }
         assertEquals("low",store.open(entry).values["quality"])
     }
+    @Test fun settingEventsUseOnlyDeclaredSavedValues(){
+        val archives=ExtensionArchiveStore(temp.newFolder())
+        val entry=install(archives)
+        val store=ExtensionSettings(temp.newFolder(),archives)
+        val editor=store.open(entry)
+        val toggle=org.json.JSONObject(store.diagnosticEvent(editor,"enabled"))
+        assertEquals("enabled",toggle.getString("key"))
+        assertEquals(true,toggle.opt("value"))
+        assertFalse(toggle.getBoolean("pressed"))
+        val button=org.json.JSONObject(store.diagnosticEvent(editor,"verify"))
+        assertTrue(button.getBoolean("pressed"))
+        assertTrue(button.isNull("value"))
+        assertTrue(runCatching{store.diagnosticEvent(editor,"token")}.isFailure)
+        assertTrue(runCatching{store.diagnosticEvent(editor,"missing")}.isFailure)
+        assertTrue(store.save(editor,editor.values+("quality" to "low")))
+        assertEquals("low",org.json.JSONObject(store.diagnosticEvent(store.open(entry),"quality")).getString("value"))
+    }
     @Test fun malformedDefaultsCannotBeConfigured(){
         val archives=ExtensionArchiveStore(temp.newFolder())
         val entry=install(archives,settings="""[{"key":"quality","type":"choice","label":"Quality","options":["high"],"default":"other"}]""")

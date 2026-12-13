@@ -83,7 +83,21 @@ const REGISTRATION_PRELUDE: &str = r#"
         if ((name === 'audio.source' || name === 'audio-source') &&
             typeof fn === 'function') providers[name] = fn;
     }
+    let listeners = [];
     const api = {
+        on: function(name, fn) {
+            if (str(name) !== 'setting' || typeof fn !== 'function') return;
+            if (listeners.length >= 32) throw Error('Listener limit');
+            listeners[listeners.length] = fn;
+        },
+        off: function(name, fn) {
+            if (str(name) !== 'setting') return;
+            if (!fn) { listeners = []; return; }
+            const next = [];
+            for (let i = 0; i < listeners.length; i++)
+                if (listeners[i] !== fn) next[next.length] = listeners[i];
+            listeners = next;
+        },
         provide: function(nameOrMap, fn) {
             if (typeof nameOrMap === 'string') register(nameOrMap, fn);
             else if (nameOrMap && typeof nameOrMap === 'object') {
@@ -118,7 +132,21 @@ const REGISTRATION_PRELUDE: &str = r#"
         api.settings = freeze(settingsApi);
     }
     Object.defineProperty(globalThis, 'myspoti', {value: freeze(api), writable: false, configurable: false});
-    return function(invoke) {
+    return function(invoke, eventJson) {
+        if (eventJson !== '') {
+            const arg = freeze(parse(eventJson));
+            // Snapshot listeners before dispatch. Registration changes apply
+            // to subsequent events, not this bounded one-shot diagnostic.
+            const current = [];
+            for (let i = 0; i < listeners.length; i++) current[i] = listeners[i];
+            if (current.length === 0) return ['', ''];
+            for (let i = 0; i < current.length; i++) {
+                const handler = current[i];
+                const value = handler(arg);
+                if (value != null && typeof value.then === 'function') throw Error('Async listener unsupported');
+            }
+            return ['event-handled', ''];
+        }
         const fn = providers['audio.source'] || providers['audio-source'];
         if (typeof fn !== 'function') return ['', ''];
         if (!invoke) return ['registered', ''];
@@ -158,6 +186,14 @@ fn run_hook_with_context(script: &[u8], budget: Duration, invoke: bool, abort: A
 
 fn run_hook_with_settings_mode(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>,
     snapshot: Option<&str>, configuration: Option<&str>, writable: bool) -> Result<(String, String), VmError> {
+    run_hook_with_event(script,budget,invoke,abort,snapshot,configuration,writable,None)
+}
+
+fn run_hook_with_event(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>,
+    snapshot: Option<&str>, configuration: Option<&str>, writable: bool, event: Option<&str>) -> Result<(String, String), VmError> {
+    if event.is_some_and(|e| e.is_empty() || e.len() > 8192 || !invoke || snapshot.is_some() || configuration.is_none() || writable) {
+        return Err(VmError::InvalidInput);
+    }
     if writable && (snapshot.is_some() || configuration.is_none() || !invoke) {
         return Err(VmError::InvalidInput);
     }
@@ -181,7 +217,7 @@ fn run_hook_with_settings_mode(script: &[u8], budget: Duration, invoke: bool, ab
         let check: rquickjs::Function = setup.call((snapshot.is_some(), snapshot.unwrap_or("{}"),
             configuration.is_some(), configuration.unwrap_or("{}"), writable))?;
         ctx.eval::<(), _>(source)?;
-        let values: rquickjs::Array = check.call((invoke,))?;
+        let values: rquickjs::Array = check.call((invoke,event.unwrap_or("")))?;
         Ok((values.get::<String>(0)?, values.get::<String>(1)?))
     });
     if abort.load(Ordering::Acquire) { return Err(VmError::Cancelled); }
@@ -336,13 +372,14 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeConfiguredDiagnosticResult(
     env: jni::JNIEnv, _this: jni::objects::JObject, script: jni::objects::JByteArray,
     snapshot: jni::objects::JByteArray, configuration: jni::objects::JByteArray,
-    writable: jni::sys::jboolean, token: jni::sys::jlong,
+    writable: jni::sys::jboolean, event: jni::objects::JByteArray, token: jni::sys::jlong,
 ) -> jni::sys::jbyteArray {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let len = env.get_array_length(&script).ok()? as usize;
         let size = env.get_array_length(&snapshot).ok()? as usize;
         let config_size = env.get_array_length(&configuration).ok()? as usize;
-        if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) || size > RESULT_LIMIT ||
+        let event_size = env.get_array_length(&event).ok()? as usize;
+        if event_size > 8192 || !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) || size > RESULT_LIMIT ||
             !(1..=RESULT_LIMIT).contains(&config_size) { return None; }
         let bytes = env.convert_byte_array(&script).ok()?;
         let snapshot_bytes = env.convert_byte_array(&snapshot).ok()?;
@@ -351,7 +388,9 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
         let config = std::str::from_utf8(&config_bytes).ok()?;
         let abort = job_signal(token)?;
         let writable = writable != 0;
-        let (result, staged) = run_hook_with_settings_mode(&bytes, MAX_TIME, true, abort, storage, Some(config), writable).ok()?;
+        let event_bytes = env.convert_byte_array(&event).ok()?;
+        let event = if event_size == 0 { None } else { Some(std::str::from_utf8(&event_bytes).ok()?) };
+        let (result, staged) = run_hook_with_event(&bytes, MAX_TIME, true, abort, storage, Some(config), writable, event).ok()?;
         if result.is_empty() { return None; }
         let payload = if storage.is_some() || writable { storage_frame(&result, &staged)? } else { result.into_bytes() };
         Some(env.byte_array_from_slice(&payload).ok()?.into_raw())
@@ -441,6 +480,19 @@ mod tests {
         assert!(run_hook_result(script,BUDGET,true).is_err());
         assert_eq!(run_hook_with_context(script,BUDGET,false,Arc::new(AtomicBool::new(false)),None,Some(config)),Err(VmError::InvalidInput));
     }
+    #[test]
+    fn setting_event_dispatch_is_explicit_and_read_only() {
+        let script = b"let removed=()=>{throw Error()};myspoti.on('setting',removed);myspoti.off('setting',removed);myspoti.on('setting',e=>{if(e.key!=='verify'||e.value!==null||!e.pressed||myspoti.settings.get('quality')!=='high'||typeof myspoti.settings.set!=='undefined'||typeof myspoti.storage!=='undefined')throw Error()});myspoti.provide('audio.source',()=>{throw Error()})";
+        let event=r#"{"key":"verify","value":null,"pressed":true}"#;
+        let config=r#"{"quality":"high"}"#;
+        assert_eq!(run_hook_with_event(script,BUDGET,true,Arc::new(AtomicBool::new(false)),None,Some(config),false,Some(event)),Ok(("event-handled".into(),String::new())));
+        assert_eq!(run_hook_with_event(b"void 0",BUDGET,true,Arc::new(AtomicBool::new(false)),None,Some(config),false,Some(event)),Ok((String::new(),String::new())));
+        assert!(run_hook_with_event(b"myspoti.on('setting',()=>{throw Error()})",BUDGET,true,Arc::new(AtomicBool::new(false)),None,Some(config),false,Some(event)).is_err());
+        assert!(run_hook_with_event(b"myspoti.on('setting',async()=>null)",BUDGET,true,Arc::new(AtomicBool::new(false)),None,Some(config),false,Some(event)).is_err());
+        assert_eq!(run_hook_with_event(script,BUDGET,true,Arc::new(AtomicBool::new(false)),Some("{}"),Some(config),false,Some(event)),Err(VmError::InvalidInput));
+        assert_eq!(run_hook_with_event(script,BUDGET,true,Arc::new(AtomicBool::new(false)),None,Some(config),true,Some(event)),Err(VmError::InvalidInput));
+    }
+
     #[test]
     fn writable_settings_stage_only_existing_scalar_keys() {
         let script = b"myspoti.provide('audio.source',()=>{myspoti.settings.set('quality','low');myspoti.settings.set('enabled',false);return null})";

@@ -8,16 +8,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
-/** Draft-only configuration. Save is explicit; no action buttons execute code. */
+/** Draft configuration with separate explicit diagnostic event requests. */
 @Composable
 internal fun ExtensionSettingsPanel(editor:ExtensionSettings.Editor,busy:Boolean,
-    onSave:(Map<String,String>)->Unit,onClose:()->Unit){
+    onSave:(Map<String,String>)->Unit,onClose:()->Unit,
+    canTest:Boolean,onTest:(String)->Unit){
     var drafts by remember(editor){mutableStateOf(editor.values)}
     AlertDialog(onDismissRequest={if(!busy)onClose()},title={Text("Extension settings")},
         text={
             Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Configuration is private to this package. An explicit hook test may read or update ordinary values if you allow it. Do not enter passwords or tokens here.",
+                Text("Configuration is private to this package. An explicit hook test may read or update ordinary values if you allow it. Do not enter passwords or tokens here. Save drafts before testing events. Events are separate read-only diagnostics.",
                     style=MaterialTheme.typography.bodySmall)
                 if(editor.definitions.isEmpty())Text("No settings declared.")
                 editor.definitions.forEach{def->
@@ -26,6 +27,8 @@ internal fun ExtensionSettingsPanel(editor:ExtensionSettings.Editor,busy:Boolean
                         if(def.description.isNotBlank())Text(def.description,style=MaterialTheme.typography.bodySmall)
                         val value=drafts[def.key].orEmpty()
                         when{
+                            def.kind=="button"->OutlinedButton(enabled=!busy&&canTest&&drafts==editor.values,
+                                onClick={onTest(def.key)}){Text("Test button")}
                             !def.supported->Text("Not supported yet (${def.kind}).",style=MaterialTheme.typography.bodySmall)
                             def.kind=="toggle"->Switch(checked=value=="true",enabled=!busy,
                                 onCheckedChange={drafts=drafts+(def.key to it.toString())})
@@ -46,6 +49,8 @@ internal fun ExtensionSettingsPanel(editor:ExtensionSettings.Editor,busy:Boolean
                                 enabled=!busy,singleLine=true,label={Text(def.key)},
                                 isError=!ExtensionSettings.valid(def,value),modifier=Modifier.fillMaxWidth())
                         }
+                        if(def.supported)TextButton(enabled=!busy&&canTest&&drafts==editor.values,
+                            onClick={onTest(def.key)}){Text("Test saved setting event")}
                     }
                 }
             }

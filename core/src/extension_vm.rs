@@ -50,7 +50,7 @@ pub(crate) fn evaluate_string(script: &str, budget: Duration) -> Result<String, 
 // provide(map), onProvide, and dot/dash alias lookup. Optional synthetic invocation.
 // Keep the checker as a Rust-owned function; script cannot replace it via globals.
 const REGISTRATION_PRELUDE: &str = r#"
-(function (storageEnabled, snapshot) {
+(function (storageEnabled, snapshot, settingsEnabled, configuration) {
     const providers = Object.create(null);
     const keys = Object.keys;
     const stringify = JSON.stringify;
@@ -94,6 +94,19 @@ const REGISTRATION_PRELUDE: &str = r#"
         onProvide: register
     };
     if (storageEnabled) api.storage = storage;
+    if (settingsEnabled) {
+        const initial = parse(configuration);
+        const config = create(null);
+        for (const key of keys(initial)) config[key] = initial[key];
+        api.settings = freeze({
+            get: function(key) { return config[str(key)]; },
+            getAll: function() {
+                const copy = create(null);
+                for (const key of keys(config)) copy[key] = config[key];
+                return copy;
+            }
+        });
+    }
     Object.defineProperty(globalThis, 'myspoti', {value: freeze(api), writable: false, configurable: false});
     return function(invoke) {
         const fn = providers['audio.source'] || providers['audio-source'];
@@ -125,9 +138,17 @@ fn run_hook_controlled(script: &[u8], budget: Duration, invoke: bool, abort: Arc
 }
 
 fn run_hook_with_storage(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>, snapshot: Option<&str>) -> Result<(String, String), VmError> {
+    run_hook_with_context(script, budget, invoke, abort, snapshot, None)
+}
+
+fn run_hook_with_context(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>,
+    snapshot: Option<&str>, configuration: Option<&str>) -> Result<(String, String), VmError> {
     if script.is_empty() || script.len() > MAX_REGISTRATION_SCRIPT ||
         budget.is_zero() || budget > MAX_TIME { return Err(VmError::InvalidInput); }
-    if snapshot.is_some_and(|s| !invoke || s.len() > RESULT_LIMIT) { return Err(VmError::InvalidInput); }
+    if snapshot.is_some_and(|s| !invoke || s.len() > RESULT_LIMIT) ||
+        configuration.is_some_and(|s| !invoke || s.is_empty() || s.len() > RESULT_LIMIT) {
+        return Err(VmError::InvalidInput);
+    }
     let source = std::str::from_utf8(script).map_err(|_| VmError::InvalidInput)?;
     if abort.load(Ordering::Acquire) { return Err(VmError::Cancelled); }
     let start = Instant::now();
@@ -139,7 +160,8 @@ fn run_hook_with_storage(script: &[u8], budget: Duration, invoke: bool, abort: A
     let context = Context::full(&runtime).map_err(|_| VmError::Init)?;
     let result = context.with(|ctx| -> rquickjs::Result<(String, String)> {
         let setup: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
-        let check: rquickjs::Function = setup.call((snapshot.is_some(), snapshot.unwrap_or("{}")))?;
+        let check: rquickjs::Function = setup.call((snapshot.is_some(), snapshot.unwrap_or("{}"),
+            configuration.is_some(), configuration.unwrap_or("{}")))?;
         ctx.eval::<(), _>(source)?;
         let values: rquickjs::Array = check.call((invoke,))?;
         Ok((values.get::<String>(0)?, values.get::<String>(1)?))
@@ -289,6 +311,34 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
     })).ok().flatten().unwrap_or(std::ptr::null_mut())
 }
 
+// Separate opt-in read-only configuration path; an empty storage array means
+// storage was not granted. Keep the existing bounded reply format.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeConfiguredDiagnosticResult(
+    env: jni::JNIEnv, _this: jni::objects::JObject, script: jni::objects::JByteArray,
+    snapshot: jni::objects::JByteArray, configuration: jni::objects::JByteArray,
+    token: jni::sys::jlong,
+) -> jni::sys::jbyteArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let len = env.get_array_length(&script).ok()? as usize;
+        let size = env.get_array_length(&snapshot).ok()? as usize;
+        let config_size = env.get_array_length(&configuration).ok()? as usize;
+        if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) || size > RESULT_LIMIT ||
+            !(1..=RESULT_LIMIT).contains(&config_size) { return None; }
+        let bytes = env.convert_byte_array(&script).ok()?;
+        let snapshot_bytes = env.convert_byte_array(&snapshot).ok()?;
+        let config_bytes = env.convert_byte_array(&configuration).ok()?;
+        let storage = if size == 0 { None } else { Some(std::str::from_utf8(&snapshot_bytes).ok()?) };
+        let config = std::str::from_utf8(&config_bytes).ok()?;
+        let abort = job_signal(token)?;
+        let (result, staged) = run_hook_with_context(&bytes, MAX_TIME, true, abort, storage, Some(config)).ok()?;
+        if result.is_empty() { return None; }
+        let payload = if storage.is_some() { storage_frame(&result, &staged)? } else { result.into_bytes() };
+        Some(env.byte_array_from_slice(&payload).ok()?.into_raw())
+    })).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_nativeSelfTest(
@@ -361,6 +411,22 @@ mod tests {
         abort.store(true, Ordering::Release);
         assert_eq!(worker.join().unwrap(), Err(VmError::Cancelled));
         assert_eq!(run_hook_result(b"myspoti.provide('audio.source',()=>null)", BUDGET, true), Ok("no-result".into()));
+    }
+
+    #[test]
+    fn settings_snapshot_is_optional_and_read_only() {
+        let script = b"myspoti.provide('audio.source',()=>{let s=myspoti.settings; if(s.get('enabled')!==true||s.get('quality')!=='high'||s.get('missing')!==undefined||typeof s.set!=='undefined'||typeof myspoti.storage!=='undefined')throw Error();let all=s.getAll();all.quality='low';if(s.get('quality')!=='high')throw Error();return null})";
+        let config = r#"{"enabled":true,"quality":"high"}"#;
+        assert_eq!(run_hook_with_context(script,BUDGET,true,Arc::new(AtomicBool::new(false)),None,Some(config)),
+            Ok(("no-result".into(),String::new())));
+        assert!(run_hook_result(script,BUDGET,true).is_err());
+        assert_eq!(run_hook_with_context(script,BUDGET,false,Arc::new(AtomicBool::new(false)),None,Some(config)),Err(VmError::InvalidInput));
+    }
+    #[test]
+    fn configured_storage_uses_independent_maps() {
+        let script=b"myspoti.provide('audio.source',()=>{if(myspoti.settings.get('key')!=='configured'||myspoti.storage.get('key')!==1)throw Error();myspoti.storage.set('key',2);return null})";
+        assert_eq!(run_hook_with_context(script,BUDGET,true,Arc::new(AtomicBool::new(false)),Some(r#"{"key":"1"}"#),Some(r#"{"key":"configured"}"#)),
+            Ok(("no-result".into(),r#"{"key":"2"}"#.into())));
     }
 
     #[test]

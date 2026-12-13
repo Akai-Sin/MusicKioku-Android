@@ -16,6 +16,7 @@ internal object ExtensionWorkerProtocol {
     const val RESULT="diagnosticResult"
     const val CANCEL=7
     const val STORAGE="storageSnapshot"
+    const val SETTINGS="settingsSnapshot"
     const val MAX_STORAGE_FRAME=4+2*64*1024
     private val noncePattern=Regex("[0-9a-f]{32}")
     fun valid(version:Int,nonce:String?):Boolean=

@@ -6,7 +6,7 @@ import java.io.File
 
 /** Host-side editor for a conservative subset of desktop SettingDef.
  * Secret/button/unknown definitions remain visible but cannot be edited or
- * dispatched. No settings are yet transferred to the isolated worker. */
+ * dispatched. Only explicitly approved ordinary-value snapshots are transferred to the isolated worker. */
 internal class ExtensionSettings(root:File,private val archives:ExtensionArchiveStore){
     data class Definition(val key:String,val kind:String,val label:String,
         val description:String,val options:List<String>,val defaultValue:String?,val supported:Boolean)
@@ -53,6 +53,21 @@ internal class ExtensionSettings(root:File,private val archives:ExtensionArchive
             staged.put(def.key,json)
         }
         return store.commit(namespace(editor.entry),editor.base,staged.toString())
+    }
+
+    /** Only declared, supported ordinary values; no secret/button defaults,
+     * no raw persisted storage, no file paths. */
+    fun diagnosticSnapshot(entry:ExtensionArchiveStore.Entry):String{
+        val editor=open(entry)
+        val obj=JSONObject()
+        for(def in editor.definitions.filter{it.supported}){
+            val value=editor.values.getValue(def.key)
+            require(valid(def,value))
+            obj.put(def.key,if(def.kind=="toggle")value=="true" else value)
+        }
+        return obj.toString().also{
+            require(it.toByteArray(Charsets.UTF_8).size in 1..ExtensionPrivateStorage.MAX_BYTES)
+        }
     }
 
     fun clear(entry:ExtensionArchiveStore.Entry):Boolean=store.clear(namespace(entry))

@@ -56,6 +56,13 @@ internal class ExtensionCapabilityStore(context:Context,private val archives:Ext
         }
     }
 
+    /** Invalidate any diagnostic lease before a host-side settings change. */
+    fun <T> changeSettings(entry:ExtensionArchiveStore.Entry,action:()->T):T{
+        var result:Result<T>?=null
+        epochs.invalidate(entry.id){result=runCatching(action)}
+        return checkNotNull(result).getOrThrow()
+    }
+
     /** Prepare verified bytes for review or explicit isolated registration check. */
     fun prepareRequest(entry:ExtensionArchiveStore.Entry):ExtensionExecutionRequest=
         ExtensionExecutionRequest.prepare(archives,entry,::approved)

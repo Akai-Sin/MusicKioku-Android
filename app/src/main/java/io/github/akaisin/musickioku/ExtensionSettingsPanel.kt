@@ -17,7 +17,7 @@ internal fun ExtensionSettingsPanel(editor:ExtensionSettings.Editor,busy:Boolean
         text={
             Column(Modifier.heightIn(max=460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement=Arrangement.spacedBy(8.dp)){
-                Text("Configuration is private to this package. Not connected to scripts yet.",
+                Text("Configuration is private to this package. An explicit hook test may read ordinary values if you allow it. Do not enter passwords or tokens here.",
                     style=MaterialTheme.typography.bodySmall)
                 if(editor.definitions.isEmpty())Text("No settings declared.")
                 editor.definitions.forEach{def->

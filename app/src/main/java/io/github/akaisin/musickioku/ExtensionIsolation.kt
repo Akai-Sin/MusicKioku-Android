@@ -28,6 +28,11 @@ internal object NativeExtensionProbe {
     private external fun nativeCheckRegistration(script:ByteArray,invoke:Boolean,token:Long):Boolean
     private external fun nativeDiagnosticResult(script:ByteArray,token:Long):ByteArray?
     private external fun nativeStorageDiagnosticResult(script:ByteArray,snapshot:ByteArray,token:Long):ByteArray?
+    private external fun nativeConfiguredDiagnosticResult(script:ByteArray,snapshot:ByteArray,configuration:ByteArray,token:Long):ByteArray?
+    fun configuredDiagnostic(script:ByteArray,snapshot:ByteArray?,configuration:ByteArray,token:Long):ByteArray?=if(NativeCore.available)
+        runCatching{nativeConfiguredDiagnosticResult(script,snapshot?:ByteArray(0),configuration,token)}.getOrNull()?.takeIf{
+            it.size in 1..(if(snapshot!=null)ExtensionWorkerProtocol.MAX_STORAGE_FRAME else ExtensionSourceResult.MAX_RESULT_BYTES)
+        }else null
     fun storageDiagnostic(script:ByteArray,snapshot:ByteArray,token:Long):ByteArray?=if(NativeCore.available)
         runCatching{nativeStorageDiagnosticResult(script,snapshot,token)}.getOrNull()?.takeIf{it.size in 5..ExtensionWorkerProtocol.MAX_STORAGE_FRAME}
         else null
@@ -83,6 +88,8 @@ class ExtensionIsolationService:Service(){
         if((registration||invoke)&&(script==null||script.size !in 1..ExtensionExecutionRequest.MAX_IPC_SCRIPT))return
         val snapshot=fields?.getByteArray(ExtensionWorkerProtocol.STORAGE)
         if(snapshot!=null&&(!invoke||snapshot.size !in 1..ExtensionPrivateStorage.MAX_BYTES))return
+        val configuration=fields?.getByteArray(ExtensionWorkerProtocol.SETTINGS)
+        if(configuration!=null&&(!invoke||configuration.size !in 1..ExtensionPrivateStorage.MAX_BYTES))return
         val token=NativeExtensionProbe.begin()
         if(token<=0)return
         val job=ExtensionWorkerOwner.Job(uid,nonce,token)
@@ -93,8 +100,11 @@ class ExtensionIsolationService:Service(){
                 if(!registration&&!invoke)NativeExtensionProbe.run()
                 else if(script==null||ExtensionPackage.digest(script)!=hash)false
                 else if(invoke){
-                    diagnostic=if(snapshot!=null)NativeExtensionProbe.storageDiagnostic(script,snapshot,token)
-                        else NativeExtensionProbe.diagnosticResult(script,token)
+                    diagnostic=when{
+                        configuration!=null->NativeExtensionProbe.configuredDiagnostic(script,snapshot,configuration,token)
+                        snapshot!=null->NativeExtensionProbe.storageDiagnostic(script,snapshot,token)
+                        else->NativeExtensionProbe.diagnosticResult(script,token)
+                    }
                     diagnostic!=null
                 }else NativeExtensionProbe.registration(script,token)
             }catch(_:Exception){false}
@@ -136,7 +146,7 @@ class ExtensionIsolationService:Service(){
 internal object ExtensionIsolationProbe {
     private val mutex=Mutex()
     private val gate=ExtensionWorkerProtocol.Gate()
-    suspend fun run(context:Context):Boolean=runGuarded(context,null,false,null,null)!=null
+    suspend fun run(context:Context):Boolean=runGuarded(context,null,false,null,null,null)!=null
     private class Consent(val store:ExtensionCapabilityStore,val entry:ExtensionArchiveStore.Entry,
         val lease:ExtensionConsentEpoch.Lease){
         fun current():Boolean=store.ifCurrent(entry,lease){true}==true
@@ -145,7 +155,9 @@ internal object ExtensionIsolationProbe {
 
     // No generic evaluation entry point; only exact, freshly approved archives.
     suspend fun checkRegistration(context:Context,archives:ExtensionArchiveStore,
-        capabilities:ExtensionCapabilityStore,entry:ExtensionArchiveStore.Entry,invoke:Boolean=false):Boolean{
+        capabilities:ExtensionCapabilityStore,entry:ExtensionArchiveStore.Entry,invoke:Boolean=false,
+        includeSettings:Boolean=false):Boolean{
+        require(!includeSettings||invoke)
         val lease=withContext(Dispatchers.IO){capabilities.lease(entry)}?:return false
         val consent=Consent(capabilities,entry,lease)
         val request=withContext(Dispatchers.IO){capabilities.prepareRequest(entry)}
@@ -156,9 +168,17 @@ internal object ExtensionIsolationProbe {
             capabilities.withStorage(entry,lease){privateStorage.snapshot(it)}
                 ?:error("Storage approval changed.")
         }else null
-        val result=runGuarded(context,request,invoke,consent,snapshot?.json?.toByteArray(Charsets.UTF_8))?:return false
+        val settingsStore=ExtensionSettings(java.io.File(context.noBackupFilesDir,"extension-settings"),archives)
+        val configuration=if(includeSettings)withContext(Dispatchers.IO){
+            capabilities.ifCurrent(entry,lease){settingsStore.diagnosticSnapshot(entry)}
+                ?:error("Settings approval changed.")
+        }else null
+        val result=runGuarded(context,request,invoke,consent,snapshot?.json?.toByteArray(Charsets.UTF_8),
+            configuration?.toByteArray(Charsets.UTF_8))?:return false
         return withContext(Dispatchers.IO){
             if(!request.stillApproved(archives,entry,capabilities::approved)||!consent.current())return@withContext false
+            if(configuration!=null&&settingsStore.diagnosticSnapshot(entry)!=configuration)return@withContext false
+            if(!consent.current())return@withContext false
             if(snapshot==null)return@withContext !invoke||
                 ExtensionSourceResult.diagnosticAccepted(result,request.extensionId,request.archiveSha256)
             val frame=decodeStorageFrame(result)?:return@withContext false
@@ -181,21 +201,21 @@ internal object ExtensionIsolationProbe {
     }.getOrNull()
 
     private suspend fun runGuarded(context:Context,registration:ExtensionExecutionRequest?,
-        invoke:Boolean,consent:Consent?,snapshot:ByteArray?):ByteArray?=withContext(Dispatchers.Main.immediate){
+        invoke:Boolean,consent:Consent?,snapshot:ByteArray?,configuration:ByteArray?):ByteArray?=withContext(Dispatchers.Main.immediate){
         if(!mutex.tryLock())return@withContext null
         val session=registration?.session?:ExtensionWorkerProtocol.Session(UUID.randomUUID().toString().replace("-",""))
         if(!gate.begin(session)){
             mutex.unlock()
             return@withContext null
         }
-        try{runSession(context,session,registration,invoke,consent,snapshot)}finally{
+        try{runSession(context,session,registration,invoke,consent,snapshot,configuration)}finally{
             gate.cancel(session)
             mutex.unlock()
         }
     }
 
     private suspend fun runSession(context:Context,session:ExtensionWorkerProtocol.Session,
-        registration:ExtensionExecutionRequest?,invoke:Boolean,consent:Consent?,snapshot:ByteArray?):ByteArray?{
+        registration:ExtensionExecutionRequest?,invoke:Boolean,consent:Consent?,snapshot:ByteArray?,configuration:ByteArray?):ByteArray?{
         val app=context.applicationContext
         val result=CompletableDeferred<ByteArray?>()
         var remote:Messenger?=null
@@ -238,6 +258,7 @@ internal object ExtensionIsolationProbe {
                             putString(ExtensionWorkerProtocol.SCRIPT_SHA,it.scriptSha256)
                         }
                         snapshot?.let{putByteArray(ExtensionWorkerProtocol.STORAGE,it)}
+                        configuration?.let{putByteArray(ExtensionWorkerProtocol.SETTINGS,it)}
                     }
                     val target=Messenger(binder)
                     remote=target

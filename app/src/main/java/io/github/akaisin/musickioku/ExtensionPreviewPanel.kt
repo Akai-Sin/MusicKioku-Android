@@ -30,6 +30,7 @@ internal fun ExtensionPreviewPanel(){
     var consentEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var registrationEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var invokeTest by remember{mutableStateOf(false)}
+    var includeSettings by remember{mutableStateOf(false)}
     var requestStatus by remember{mutableStateOf<Pair<String,String>?>(null)}
     var prepared by remember{mutableStateOf<ExtensionPackage.Prepared?>(null)}
     var installed by remember{mutableStateOf<List<ExtensionArchiveStore.Entry>>(emptyList())}
@@ -173,10 +174,10 @@ internal fun ExtensionPreviewPanel(){
                                 if(storageApproved)task{withContext(Dispatchers.IO){capabilities.revokeStorage(entry)};reload()}
                                 else storageReview=entry
                             }){Text(if(storageApproved)"Revoke storage approval" else "Review storage capability")}
-                            TextButton(enabled=!busy,onClick={invokeTest=false;registrationEntry=entry}){
+                            TextButton(enabled=!busy,onClick={invokeTest=false;includeSettings=false;registrationEntry=entry}){
                                 Text("Test hook registration")
                             }
-                            TextButton(enabled=!busy,onClick={invokeTest=true;registrationEntry=entry}){
+                            TextButton(enabled=!busy,onClick={invokeTest=true;includeSettings=false;registrationEntry=entry}){
                                 Text("Test hook invocation")
                             }
                         }
@@ -194,7 +195,9 @@ internal fun ExtensionPreviewPanel(){
     }
     settingsEditor?.let{editor->
         ExtensionSettingsPanel(editor,busy,onSave={drafts->task{
-            val saved=withContext(Dispatchers.IO){settingsStore.save(editor,drafts)}
+            val saved=withContext(Dispatchers.IO){
+                capabilities.changeSettings(editor.entry){settingsStore.save(editor,drafts)}
+            }
             check(saved){"Settings changed; reopen editor."}
             settingsEditor=null
         }},onClose={settingsEditor=null})
@@ -220,15 +223,26 @@ internal fun ExtensionPreviewPanel(){
     registrationEntry?.let{entry->
         val invoke=invokeTest
         AlertDialog(onDismissRequest={registrationEntry=null},title={Text(if(invoke)"Run isolated hook test?" else "Run isolated registration check?")},
-            text={Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, general file or account access. The bounded result is validated and discarded. If private storage is approved, a successful test may save its staged changes. No playback or activation."
-                else "Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, general file or account access. The bounded result is validated and discarded. If private storage is approved, a successful test may save its staged changes. No playback or activation."
+                else "Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")
+                if(invoke&&(entry.preview?.settingsCount?:0)>0){
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                        Checkbox(checked=includeSettings,onCheckedChange={includeSettings=it},enabled=!busy)
+                        Text("Allow read-only configuration for this test")
+                    }
+                    Text("Ordinary text, number, choice and toggle values only. Do not put passwords or tokens in ordinary fields.",style=MaterialTheme.typography.bodySmall)
+                }
+            }},
             confirmButton={TextButton(enabled=!busy,onClick={
+                val readSettings=invoke&&includeSettings
+                includeSettings=false
                 registrationEntry=null
                 if(!busy){
                     busy=true;error="";requestStatus=null;activeHookFile=entry.fileName
                     hookJob=scope.launch{
                         try{
-                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke)
+                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke,readSettings)
                             requestStatus=entry.fileName to if(ok){
                                 if(invoke)"Synthetic hook test passed: valid result or no source. Result discarded."
                                 else "Audio source hook registered in isolated runtime. Not activated."

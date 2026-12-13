@@ -56,6 +56,22 @@ class ExtensionSettingsTest{
         archives.remove(a.fileName)
         assertTrue(runCatching{store.save(editor,editor.values)}.isFailure)
     }
+    @Test fun diagnosticSnapshotIncludesOnlySupportedTypedValues(){
+        val archives=ExtensionArchiveStore(temp.newFolder())
+        val entry=install(archives)
+        val store=ExtensionSettings(temp.newFolder(),archives)
+        val initial=org.json.JSONObject(store.diagnosticSnapshot(entry))
+        assertEquals(true,initial.opt("enabled"))
+        assertEquals("12",initial.opt("amount"))
+        assertEquals("high",initial.opt("quality"))
+        assertFalse(initial.has("token"))
+        assertFalse(initial.has("verify"))
+        val editor=store.open(entry)
+        assertTrue(store.save(editor,editor.values+("quality" to "low")))
+        val next=org.json.JSONObject(store.diagnosticSnapshot(entry))
+        assertEquals("low",next.getString("quality"))
+        assertFalse(next.has("token"))
+    }
     @Test fun malformedDefaultsCannotBeConfigured(){
         val archives=ExtensionArchiveStore(temp.newFolder())
         val entry=install(archives,settings="""[{"key":"quality","type":"choice","label":"Quality","options":["high"],"default":"other"}]""")

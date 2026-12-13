@@ -31,6 +31,7 @@ internal fun ExtensionPreviewPanel(){
     var registrationEntry by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var invokeTest by remember{mutableStateOf(false)}
     var includeSettings by remember{mutableStateOf(false)}
+    var writeSettings by remember{mutableStateOf(false)}
     var requestStatus by remember{mutableStateOf<Pair<String,String>?>(null)}
     var prepared by remember{mutableStateOf<ExtensionPackage.Prepared?>(null)}
     var installed by remember{mutableStateOf<List<ExtensionArchiveStore.Entry>>(emptyList())}
@@ -174,10 +175,10 @@ internal fun ExtensionPreviewPanel(){
                                 if(storageApproved)task{withContext(Dispatchers.IO){capabilities.revokeStorage(entry)};reload()}
                                 else storageReview=entry
                             }){Text(if(storageApproved)"Revoke storage approval" else "Review storage capability")}
-                            TextButton(enabled=!busy,onClick={invokeTest=false;includeSettings=false;registrationEntry=entry}){
+                            TextButton(enabled=!busy,onClick={invokeTest=false;includeSettings=false;writeSettings=false;registrationEntry=entry}){
                                 Text("Test hook registration")
                             }
-                            TextButton(enabled=!busy,onClick={invokeTest=true;includeSettings=false;registrationEntry=entry}){
+                            TextButton(enabled=!busy,onClick={invokeTest=true;includeSettings=false;writeSettings=false;registrationEntry=entry}){
                                 Text("Test hook invocation")
                             }
                         }
@@ -228,21 +229,30 @@ internal fun ExtensionPreviewPanel(){
                 else "Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")
                 if(invoke&&(entry.preview?.settingsCount?:0)>0){
                     Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
-                        Checkbox(checked=includeSettings,onCheckedChange={includeSettings=it},enabled=!busy)
-                        Text("Allow read-only configuration for this test")
+                        Checkbox(checked=includeSettings,onCheckedChange={includeSettings=it;if(!it)writeSettings=false},enabled=!busy)
+                        Text("Allow configuration for this test")
+                    }
+                    if(includeSettings){
+                        Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
+                            Checkbox(checked=writeSettings,onCheckedChange={writeSettings=it},enabled=!busy)
+                            Text("Allow this test to save configuration changes")
+                        }
+                        Text("Write mode disables private storage for this test. Only valid declared settings may be saved.",style=MaterialTheme.typography.bodySmall)
                     }
                     Text("Ordinary text, number, choice and toggle values only. Do not put passwords or tokens in ordinary fields.",style=MaterialTheme.typography.bodySmall)
                 }
             }},
             confirmButton={TextButton(enabled=!busy,onClick={
                 val readSettings=invoke&&includeSettings
+                val saveSettings=readSettings&&writeSettings
                 includeSettings=false
+                writeSettings=false
                 registrationEntry=null
                 if(!busy){
                     busy=true;error="";requestStatus=null;activeHookFile=entry.fileName
                     hookJob=scope.launch{
                         try{
-                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke,readSettings)
+                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke,readSettings,saveSettings)
                             requestStatus=entry.fileName to if(ok){
                                 if(invoke)"Synthetic hook test passed: valid result or no source. Result discarded."
                                 else "Audio source hook registered in isolated runtime. Not activated."

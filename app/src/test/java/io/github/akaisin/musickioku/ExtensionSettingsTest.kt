@@ -72,6 +72,26 @@ class ExtensionSettingsTest{
         assertEquals("low",next.getString("quality"))
         assertFalse(next.has("token"))
     }
+    @Test fun diagnosticWriteChecksSchemaAndOriginalRevision(){
+        val archives=ExtensionArchiveStore(temp.newFolder())
+        val entry=install(archives)
+        val store=ExtensionSettings(temp.newFolder(),archives)
+        val base=store.open(entry)
+        val staged=org.json.JSONObject(store.diagnosticSnapshot(base)).put("quality","low")
+        assertTrue(store.commitDiagnostic(base,staged.toString()))
+        assertEquals("low",store.open(entry).values["quality"])
+        assertFalse(store.commitDiagnostic(base,staged.toString()))
+        val current=store.open(entry)
+        for(bad in listOf(
+            org.json.JSONObject(staged.toString()).put("enabled","false").toString(),
+            org.json.JSONObject(staged.toString()).put("quality","other").toString(),
+            org.json.JSONObject(staged.toString()).put("token","x").toString(),
+            org.json.JSONObject(staged.toString()).put("name",org.json.JSONObject()).toString()
+        )){
+            assertTrue(runCatching{store.commitDiagnostic(current,bad)}.isFailure)
+        }
+        assertEquals("low",store.open(entry).values["quality"])
+    }
     @Test fun malformedDefaultsCannotBeConfigured(){
         val archives=ExtensionArchiveStore(temp.newFolder())
         val entry=install(archives,settings="""[{"key":"quality","type":"choice","label":"Quality","options":["high"],"default":"other"}]""")

@@ -58,7 +58,10 @@ internal class ExtensionSettings(root:File,private val archives:ExtensionArchive
     /** Only declared, supported ordinary values; no secret/button defaults,
      * no raw persisted storage, no file paths. */
     fun diagnosticSnapshot(entry:ExtensionArchiveStore.Entry):String{
-        val editor=open(entry)
+        return diagnosticSnapshot(open(entry))
+    }
+
+    fun diagnosticSnapshot(editor:Editor):String{
         val obj=JSONObject()
         for(def in editor.definitions.filter{it.supported}){
             val value=editor.values.getValue(def.key)
@@ -68,6 +71,35 @@ internal class ExtensionSettings(root:File,private val archives:ExtensionArchive
         return obj.toString().also{
             require(it.toByteArray(Charsets.UTF_8).size in 1..ExtensionPrivateStorage.MAX_BYTES)
         }
+    }
+
+    /** Validate the complete staged scalar object against the exact editor
+     * definitions. Never accept extra keys or coerce a script's JSON types. */
+    fun commitDiagnostic(editor:Editor,staged:String):Boolean{
+        require(staged.toByteArray(Charsets.UTF_8).size in 1..ExtensionPrivateStorage.MAX_BYTES)
+        val text=staged.trim()
+        require(text.startsWith("{")&&text.endsWith("}"))
+        var quoted=false;var escaped=false
+        for(c in text.substring(1,text.lastIndex)){
+            if(quoted){
+                if(escaped)escaped=false else if(c=='\\')escaped=true else if(c=='"')quoted=false
+            }else if(c=='"')quoted=true else require(c !in "{}[]"&&c!='\u0000')
+        }
+        require(!quoted&&!escaped)
+        val tok=JSONTokener(text)
+        val obj=tok.nextValue() as? JSONObject?:error("Invalid settings object")
+        require(tok.nextClean()=='\u0000')
+        val defs=editor.definitions.filter{it.supported}
+        require(obj.keys().asSequence().toSet()==defs.map{it.key}.toSet())
+        val drafts=defs.associate{def->
+            val raw=obj.opt(def.key)
+            val value=if(def.kind=="toggle")(raw as? Boolean?:error("Invalid toggle")).toString()
+                else raw as? String?:error("Invalid setting type")
+            require(valid(def,value))
+            def.key to value
+        }
+        // Even unchanged state must still match the original editor revision.
+        return save(editor,drafts)
     }
 
     fun clear(entry:ExtensionArchiveStore.Entry):Boolean=store.clear(namespace(entry))

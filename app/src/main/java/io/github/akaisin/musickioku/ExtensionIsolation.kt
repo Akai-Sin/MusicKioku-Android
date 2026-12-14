@@ -31,10 +31,10 @@ internal object NativeExtensionProbe {
     private external fun nativeConfiguredDiagnosticResult(script:ByteArray,snapshot:ByteArray,configuration:ByteArray,writable:Boolean,event:ByteArray,token:Long):ByteArray?
     fun configuredDiagnostic(script:ByteArray,snapshot:ByteArray?,configuration:ByteArray,writable:Boolean,event:ByteArray?,token:Long):ByteArray?=if(NativeCore.available)
         runCatching{nativeConfiguredDiagnosticResult(script,snapshot?:ByteArray(0),configuration,writable,event?:ByteArray(0),token)}.getOrNull()?.takeIf{
-            it.size in 1..(if(snapshot!=null||writable)ExtensionWorkerProtocol.MAX_STORAGE_FRAME else ExtensionSourceResult.MAX_RESULT_BYTES)
+            it.size in 5..(ExtensionWorkerProtocol.REPORT_BYTES+if(snapshot!=null||writable)ExtensionWorkerProtocol.MAX_STORAGE_FRAME else ExtensionSourceResult.MAX_RESULT_BYTES)
         }else null
     fun storageDiagnostic(script:ByteArray,snapshot:ByteArray,token:Long):ByteArray?=if(NativeCore.available)
-        runCatching{nativeStorageDiagnosticResult(script,snapshot,token)}.getOrNull()?.takeIf{it.size in 5..ExtensionWorkerProtocol.MAX_STORAGE_FRAME}
+        runCatching{nativeStorageDiagnosticResult(script,snapshot,token)}.getOrNull()?.takeIf{it.size in 9..(ExtensionWorkerProtocol.REPORT_BYTES+ExtensionWorkerProtocol.MAX_STORAGE_FRAME)}
         else null
     private external fun nativeBeginJob():Long
     private external fun nativeCancelJob(token:Long)
@@ -43,7 +43,7 @@ internal object NativeExtensionProbe {
     fun cancel(token:Long){runCatching{nativeCancelJob(token)}}
     fun finish(token:Long){runCatching{nativeFinishJob(token)}}
     fun diagnosticResult(script:ByteArray,token:Long):ByteArray?=if(NativeCore.available)
-        runCatching{nativeDiagnosticResult(script,token)}.getOrNull()?.takeIf{it.size in 1..ExtensionSourceResult.MAX_RESULT_BYTES}
+        runCatching{nativeDiagnosticResult(script,token)}.getOrNull()?.takeIf{it.size in 5..(ExtensionWorkerProtocol.REPORT_BYTES+ExtensionSourceResult.MAX_RESULT_BYTES)}
         else null
     fun registration(script:ByteArray,token:Long):Boolean=NativeCore.available&&
         runCatching{nativeCheckRegistration(script,false,token)}.getOrDefault(false)
@@ -160,7 +160,8 @@ internal object ExtensionIsolationProbe {
     // No generic evaluation entry point; only exact, freshly approved archives.
     suspend fun checkRegistration(context:Context,archives:ExtensionArchiveStore,
         capabilities:ExtensionCapabilityStore,entry:ExtensionArchiveStore.Entry,invoke:Boolean=false,
-        includeSettings:Boolean=false,writeSettings:Boolean=false,eventKey:String?=null):Boolean{
+        includeSettings:Boolean=false,writeSettings:Boolean=false,eventKey:String?=null,
+        onReport:(ExtensionDiagnosticReport)->Unit={}):Boolean{
         require((!includeSettings||invoke)&&(!writeSettings||includeSettings))
         require(eventKey==null||(invoke&&includeSettings&&!writeSettings))
         val lease=withContext(Dispatchers.IO){capabilities.lease(entry)}?:return false
@@ -180,9 +181,13 @@ internal object ExtensionIsolationProbe {
         }else null
         val configuration=editor?.let{settingsStore.diagnosticSnapshot(it)}
         val event=eventKey?.let{settingsStore.diagnosticEvent(checkNotNull(editor),it)}
-        val result=runGuarded(context,request,invoke,consent,snapshot?.json?.toByteArray(Charsets.UTF_8),
+        val wire=runGuarded(context,request,invoke,consent,snapshot?.json?.toByteArray(Charsets.UTF_8),
             configuration?.toByteArray(Charsets.UTF_8),writeSettings,event?.toByteArray(Charsets.UTF_8))?:return false
-        return withContext(Dispatchers.IO){
+        val decoded=if(invoke)ExtensionDiagnosticReport.decode(wire,
+            if(snapshot!=null||writeSettings)ExtensionWorkerProtocol.MAX_STORAGE_FRAME else ExtensionSourceResult.MAX_RESULT_BYTES)
+            ?:return false else null
+        val result=decoded?.payload?:wire
+        val accepted=withContext(Dispatchers.IO){
             if(!request.stillApproved(archives,entry,capabilities::approved)||!consent.current())return@withContext false
             if(configuration!=null&&settingsStore.diagnosticSnapshot(entry)!=configuration)return@withContext false
             if(!consent.current())return@withContext false
@@ -206,6 +211,9 @@ internal object ExtensionIsolationProbe {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             capabilities.withStorage(entry,lease){privateStorage.commit(it,snapshot,frame.second)}==true
         }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        if(accepted&&decoded!=null)onReport(decoded.report)
+        return accepted
     }
     private fun decodeStorageFrame(bytes:ByteArray):Pair<ByteArray,String>?=runCatching{
         require(bytes.size in 6..ExtensionWorkerProtocol.MAX_STORAGE_FRAME)
@@ -251,7 +259,7 @@ internal object ExtensionIsolationProbe {
                         Process.myUid(),message.arg2)&&gate.finish(session)){
                     val payload=if(invoke)runCatching{
                         fields?.getByteArray(ExtensionWorkerProtocol.RESULT)?.takeIf{
-                            it.size in 1..(if(snapshot!=null||writable)ExtensionWorkerProtocol.MAX_STORAGE_FRAME else ExtensionSourceResult.MAX_RESULT_BYTES)
+                            it.size in 5..(ExtensionWorkerProtocol.REPORT_BYTES+if(snapshot!=null||writable)ExtensionWorkerProtocol.MAX_STORAGE_FRAME else ExtensionSourceResult.MAX_RESULT_BYTES)
                         }?.copyOf()
                     }.getOrNull() else ByteArray(0)
                     result.complete(if(consent?.current()!=false)payload else null)

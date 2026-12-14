@@ -235,9 +235,10 @@ internal fun ExtensionPreviewPanel(){
                     busy=true;error="";requestStatus=null;activeHookFile=entry.fileName
                     hookJob=scope.launch{
                         try{
+                            var report:ExtensionDiagnosticReport?=null
                             val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,
-                                invoke=true,includeSettings=true,eventKey=key)
-                            requestStatus=entry.fileName to if(ok)"Setting event handled. Extension not activated."
+                                invoke=true,includeSettings=true,eventKey=key,onReport={report=it})
+                            requestStatus=entry.fileName to if(ok)"Setting event handled. Extension not activated."+report?.summary().orEmpty()
                                 else "Event unhandled, invalid, timed out or approval changed."
                         }catch(e:CancellationException){throw e}
                         catch(_:Exception){requestStatus=entry.fileName to "Setting event test failed."}
@@ -269,7 +270,7 @@ internal fun ExtensionPreviewPanel(){
         val invoke=invokeTest
         AlertDialog(onDismissRequest={registrationEntry=null},title={Text(if(invoke)"Run isolated hook test?" else "Run isolated registration check?")},
             text={Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
-                Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, general file or account access. The bounded result is validated and discarded. If private storage is approved, a successful test may save its staged changes. No playback or activation."
+                Text(if(invoke)"Run the reviewed script and call audio.source once with a fixed synthetic track. No real song metadata, network, general file or account access. The bounded result is validated and discarded. Only log count and status presence are reported; no log/status text. If private storage is approved, a successful test may save its staged changes. No playback or activation."
                 else "Run only the entry script of this reviewed package once in the isolated QuickJS process. No song metadata, network, files or account access. Check registration only; do not invoke the hook or enable playback.")
                 if(invoke&&(entry.preview?.settingsCount?:0)>0){
                     Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically){
@@ -296,9 +297,10 @@ internal fun ExtensionPreviewPanel(){
                     busy=true;error="";requestStatus=null;activeHookFile=entry.fileName
                     hookJob=scope.launch{
                         try{
-                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke,readSettings,saveSettings)
+                            var report:ExtensionDiagnosticReport?=null
+                            val ok=ExtensionIsolationProbe.checkRegistration(context,store,capabilities,entry,invoke,readSettings,saveSettings,onReport={report=it})
                             requestStatus=entry.fileName to if(ok){
-                                if(invoke)"Synthetic hook test passed: valid result or no source. Result discarded."
+                                if(invoke)"Synthetic hook test passed: valid result or no source. Result discarded."+report?.summary().orEmpty()
                                 else "Audio source hook registered in isolated runtime. Not activated."
                             }else "Hook check failed, invalid result, timeout or approval changed. Not activated."
                         }catch(e:CancellationException){throw e}

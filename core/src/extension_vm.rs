@@ -154,9 +154,10 @@ const REGISTRATION_PRELUDE: &str = r#"
         get: function() { return statusText; },
         clear: function() { statusText = ''; }
     });
-    // Diagnostic log calls are accepted for compatibility but deliberately
-    // discarded without coercing or serializing arbitrary user values.
-    const discardLog = function() {};
+    // Count only. Never coerce, serialize or export log arguments or status text.
+    let logCount = 0;
+    const discardLog = function() { if (logCount < 256) logCount++; };
+    const report = function() { return logCount + (statusText !== '' ? 65536 : 0); };
     // Native callbacks are bounded individually; also cap invocation count
     // to limit cumulative native work between cooperative interrupt checks.
     let hashCalls = 0;
@@ -272,17 +273,17 @@ const REGISTRATION_PRELUDE: &str = r#"
             // to subsequent events, not this bounded one-shot diagnostic.
             const current = [];
             for (let i = 0; i < listeners.length; i++) current[i] = listeners[i];
-            if (current.length === 0) return ['', ''];
+            if (current.length === 0) return ['', '', report()];
             for (let i = 0; i < current.length; i++) {
                 const handler = current[i];
                 const value = handler(arg);
                 if (value != null && typeof value.then === 'function') throw Error('Async listener unsupported');
             }
-            return ['event-handled', ''];
+            return ['event-handled', '', report()];
         }
         const fn = providers['audio.source'] || providers['audio-source'];
-        if (typeof fn !== 'function') return ['', ''];
-        if (!invoke) return ['registered', ''];
+        if (typeof fn !== 'function') return ['', '', report()];
+        if (!invoke) return ['registered', '', report()];
         const track = freeze({id:'diagnostic-track', title:'Diagnostic track',
             artists:freeze([]), album:'', ahead:false});
         const result = fn(track);
@@ -294,7 +295,7 @@ const REGISTRATION_PRELUDE: &str = r#"
         }
         if (typeof output !== 'string') throw Error('Unsupported result');
         // Read both strings directly through QuickJS Array, no envelope JSON parser.
-        return [output, settingsWritable ? stringify(config) : (storageEnabled ? stringify(state) : '')];
+        return [output, settingsWritable ? stringify(config) : (storageEnabled ? stringify(state) : ''), report()];
     };
 })
 "#;
@@ -324,6 +325,11 @@ fn run_hook_with_settings_mode(script: &[u8], budget: Duration, invoke: bool, ab
 
 fn run_hook_with_event(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>,
     snapshot: Option<&str>, configuration: Option<&str>, writable: bool, event: Option<&str>) -> Result<(String, String), VmError> {
+    run_hook_report(script,budget,invoke,abort,snapshot,configuration,writable,event).map(|(result, staged, _)| (result, staged))
+}
+
+fn run_hook_report(script: &[u8], budget: Duration, invoke: bool, abort: Arc<AtomicBool>,
+    snapshot: Option<&str>, configuration: Option<&str>, writable: bool, event: Option<&str>) -> Result<(String, String, u32), VmError> {
     if event.is_some_and(|e| e.is_empty() || e.len() > 8192 || !invoke || snapshot.is_some() || configuration.is_none() || writable) {
         return Err(VmError::InvalidInput);
     }
@@ -345,7 +351,7 @@ fn run_hook_with_event(script: &[u8], budget: Duration, invoke: bool, abort: Arc
     let signal = Arc::clone(&abort);
     runtime.set_interrupt_handler(Some(Box::new(move || signal.load(Ordering::Acquire) || start.elapsed() >= budget)));
     let context = Context::full(&runtime).map_err(|_| VmError::Init)?;
-    let result = context.with(|ctx| -> rquickjs::Result<(String, String)> {
+    let result = context.with(|ctx| -> rquickjs::Result<(String, String, u32)> {
         let setup: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
         // rquickjs 0.14 implements IntoArgs for tuples of at most seven
         // elements. Group pure callbacks in a private object, not globals.
@@ -358,13 +364,27 @@ fn run_hook_with_event(script: &[u8], budget: Duration, invoke: bool, abort: Arc
             configuration.is_some(), configuration.unwrap_or("{}"), writable, codecs))?;
         ctx.eval::<(), _>(source)?;
         let values: rquickjs::Array = check.call((invoke,event.unwrap_or("")))?;
-        Ok((values.get::<String>(0)?, values.get::<String>(1)?))
+        Ok((values.get::<String>(0)?, values.get::<String>(1)?, values.get::<u32>(2)?))
     });
     if abort.load(Ordering::Acquire) { return Err(VmError::Cancelled); }
     if start.elapsed() >= budget { return Err(VmError::Deadline); }
-    let (result, storage) = result.map_err(|_| VmError::Execution)?;
+    let (result, storage, report) = result.map_err(|_| VmError::Execution)?;
     if result.len() > RESULT_LIMIT || storage.len() > RESULT_LIMIT { return Err(VmError::ResultTooLarge); }
-    Ok((result, storage))
+    if !valid_report(report) { return Err(VmError::Execution); }
+    Ok((result, storage, report))
+}
+
+fn valid_report(report: u32) -> bool {
+    report & !0x1ffff == 0 && report & 0xffff <= 256
+}
+
+// Prefix an existing bounded result frame with a fixed-size, content-free report.
+fn diagnostic_frame(payload: &[u8], report: u32) -> Option<Vec<u8>> {
+    if !valid_report(report) || payload.is_empty() || payload.len() > 4 + 2 * RESULT_LIMIT { return None; }
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(&report.to_be_bytes());
+    frame.extend_from_slice(payload);
+    Some(frame)
 }
 
 fn storage_frame(result: &str, storage: &str) -> Option<Vec<u8>> {
@@ -479,9 +499,9 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
         if !(1..=MAX_REGISTRATION_SCRIPT).contains(&len) { return None; }
         let bytes = env.convert_byte_array(&script).ok()?;
         let abort = job_signal(token)?;
-        let result = run_hook_controlled(&bytes, MAX_TIME, true, abort).ok()?;
-        if result.is_empty() { return None; }
-        Some(env.byte_array_from_slice(result.as_bytes()).ok()?.into_raw())
+        let (result, _, report) = run_hook_report(&bytes, MAX_TIME, true, abort, None, None, false, None).ok()?;
+        let frame = diagnostic_frame(result.as_bytes(), report)?;
+        Some(env.byte_array_from_slice(&frame).ok()?.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut())
 }
 
@@ -499,8 +519,9 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
         let snapshot_bytes = env.convert_byte_array(&snapshot).ok()?;
         let snapshot = std::str::from_utf8(&snapshot_bytes).ok()?;
         let abort = job_signal(token)?;
-        let (result, storage) = run_hook_with_storage(&bytes, MAX_TIME, true, abort, Some(snapshot)).ok()?;
-        let frame = storage_frame(&result, &storage)?;
+        let (result, storage, report) = run_hook_report(&bytes, MAX_TIME, true, abort, Some(snapshot), None, false, None).ok()?;
+        let payload = storage_frame(&result, &storage)?;
+        let frame = diagnostic_frame(&payload, report)?;
         Some(env.byte_array_from_slice(&frame).ok()?.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut())
 }
@@ -530,10 +551,11 @@ pub extern "system" fn Java_io_github_akaisin_musickioku_NativeExtensionProbe_na
         let writable = writable != 0;
         let event_bytes = env.convert_byte_array(&event).ok()?;
         let event = if event_size == 0 { None } else { Some(std::str::from_utf8(&event_bytes).ok()?) };
-        let (result, staged) = run_hook_with_event(&bytes, MAX_TIME, true, abort, storage, Some(config), writable, event).ok()?;
+        let (result, staged, report) = run_hook_report(&bytes, MAX_TIME, true, abort, storage, Some(config), writable, event).ok()?;
         if result.is_empty() { return None; }
         let payload = if storage.is_some() || writable { storage_frame(&result, &staged)? } else { result.into_bytes() };
-        Some(env.byte_array_from_slice(&payload).ok()?.into_raw())
+        let frame = diagnostic_frame(&payload, report)?;
+        Some(env.byte_array_from_slice(&frame).ok()?.into_raw())
     })).ok().flatten().unwrap_or(std::ptr::null_mut())
 }
 
@@ -663,6 +685,24 @@ mod tests {
             return null;
         })"#;
         assert_eq!(run_hook_result(script.as_bytes(), BUDGET, true), Ok("no-result".into()));
+    }
+
+    #[test]
+    fn diagnostic_report_contains_only_bounded_counts_and_status_presence() {
+        let script=b"myspoti.log('private');myspoti.provide('audio.source',()=>{for(let i=0;i<300;i++)console.warn({toString(){throw Error()}});myspoti.status.set('private-value');return null})";
+        let (result, staged, report)=run_hook_report(script,BUDGET,true,Arc::new(AtomicBool::new(false)),None,None,false,None).unwrap();
+        assert_eq!(result,"no-result");
+        assert!(staged.is_empty());
+        assert_eq!(report,65536+256);
+        let frame=diagnostic_frame(result.as_bytes(),report).unwrap();
+        assert_eq!(&frame[..4],&report.to_be_bytes());
+        assert_eq!(&frame[4..],b"no-result");
+        assert!(diagnostic_frame(b"ok",257).is_none());
+        assert!(diagnostic_frame(b"ok",0x20000).is_none());
+        let (_,_,next)=run_hook_report(b"myspoti.provide('audio.source',()=>null)",BUDGET,true,Arc::new(AtomicBool::new(false)),None,None,false,None).unwrap();
+        assert_eq!(next,0);
+        let (_,_,cleared)=run_hook_report(b"myspoti.provide('audio.source',()=>{myspoti.status.set('x');myspoti.status.clear();return null})",BUDGET,true,Arc::new(AtomicBool::new(false)),None,None,false,None).unwrap();
+        assert_eq!(cleared,0);
     }
 
     #[test]

@@ -132,4 +132,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Staged JavaScript settings write | Explicit per-test set permission, declared ordinary scalar values, original editor revision and consent-checked atomic commit ([CI #116 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49059890200)) | Settings events, secret fields, storage+settings transaction design, actual Android IPC, host API and playback |
 
-| Settings and button event diagnostics | Explicit confirmed saved setting/button event, bounded on/off listener dispatch with read-only ordinary settings and no writes, correlated isolated result; CI pending | Automatic lifecycle events, async events, secure secrets, Android IPC validation, host API and playback |
+| Settings and button event diagnostics | Explicit confirmed saved setting/button event, bounded on/off listener dispatch with read-only ordinary settings and no writes, correlated isolated result ([CI #117 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49062769137)) | Automatic lifecycle events, async events, secure secrets, Android IPC validation, host API and playback |
+
+| Encrypted extension secret vault | Host-only AES-256-GCM per-digest Keystore key, masked input, declared-field validation, encrypted atomic persistence and deletion; CI pending | Android Keystore device validation, scoped secret-use broker (no raw IPC), host API, store and playback |

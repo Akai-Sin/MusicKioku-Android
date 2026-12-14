@@ -22,6 +22,8 @@ internal fun ExtensionPreviewPanel(){
     val capabilities=remember(context,store){ExtensionCapabilityStore(context,store)}
     val privateStorage=remember(context){ExtensionPrivateStorage(File(context.noBackupFilesDir,"extension-storage"))}
     val settingsStore=remember(context,store){ExtensionSettings(File(context.noBackupFilesDir,"extension-settings"),store)}
+    val secretVault=remember(context,store){ExtensionSecretVault(File(context.noBackupFilesDir,"extension-secrets"),store)}
+    var secretEditor by remember{mutableStateOf<Triple<ExtensionArchiveStore.Entry,String,Boolean>?>(null)}
     var settingsEditor by remember{mutableStateOf<ExtensionSettings.Editor?>(null)}
     var eventReview by remember{mutableStateOf<Pair<ExtensionArchiveStore.Entry,String>?>(null)}
     var storageApprovals by remember{mutableStateOf<Set<String>>(emptySet())}
@@ -205,7 +207,24 @@ internal fun ExtensionPreviewPanel(){
         }},onClose={settingsEditor=null},canTest=editor.entry.fileName in approvals,onTest={key->
             eventReview=editor.entry to key
             settingsEditor=null
-        })
+        },onSecret={field->task{
+            val stored=withContext(Dispatchers.IO){secretVault.has(editor.entry,field)}
+            settingsEditor=null
+            secretEditor=Triple(editor.entry,field,stored)
+        }})
+    }
+    secretEditor?.let{(entry,field,stored)->
+        ExtensionSecretDialog(field,stored,busy,onSave={value->
+            secretEditor=null
+            task{withContext(Dispatchers.IO){
+                capabilities.changeSettings(entry){secretVault.save(entry,field,value)}
+            }}
+        },onDelete={
+            secretEditor=null
+            task{withContext(Dispatchers.IO){
+                capabilities.changeSettings(entry){secretVault.remove(entry,field)}
+            }}
+        },onClose={secretEditor=null})
     }
     eventReview?.let{(entry,key)->
         AlertDialog(onDismissRequest={eventReview=null},title={Text("Run setting event test?")},
@@ -321,7 +340,7 @@ internal fun ExtensionPreviewPanel(){
     }
     removeEntry?.let{entry->
         AlertDialog(onDismissRequest={removeEntry=null},title={Text("Remove extension?")},
-            text={Text((entry.preview?.name?:entry.id)+" and its private key/value data and configuration.")},
+            text={Text((entry.preview?.name?:entry.id)+" and its private key/value data, configuration and encrypted secrets.")},
             confirmButton={TextButton(enabled=!busy,onClick={
                 removeEntry=null
                 task{
@@ -329,6 +348,7 @@ internal fun ExtensionPreviewPanel(){
                         capabilities.revoke(entry.id)
                         privateStorage.clear(ExtensionPrivateStorage.Namespace.of(entry.id,entry.sha256))
                         settingsStore.clear(entry)
+                        secretVault.clear(entry)
                         store.remove(entry.fileName)
                     }
                     reload()

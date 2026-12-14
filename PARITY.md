@@ -138,4 +138,4 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Bounded pure host utilities | Query/Base64/raw codecs, invocation-local status and discarded log/console compatibility in isolated VM ([CI #119 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49205963009)) | Hash/HMAC, real host log/status delivery, permission-scoped network broker, store, device validation and playback |
 
-| Pure digest and HMAC utilities | Pinned RustCrypto MD5/SHA-1/SHA-256/HMAC-SHA256 UTF-8 utilities, bounded input/call quota, no host credentials; CI pending | Locked dependency/build validation, scoped status/log delivery, network broker, store and playback |
+| Pure digest and HMAC utilities | Pinned RustCrypto MD5/SHA-1/SHA-256/HMAC-SHA256 UTF-8 utilities, bounded input/call quota, no host credentials; [CI #120 failed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49218293763) (QuickJS IntoArgs arity, not dependency resolution); private callback-object fix awaiting CI | Locked dependency/build validation, scoped status/log delivery, network broker, store and playback |

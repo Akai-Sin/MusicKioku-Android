@@ -102,7 +102,12 @@ fn diagnostic_hmac_sha256(key: String, message: String) -> String {
 // provide(map), onProvide, and dot/dash alias lookup. Optional synthetic invocation.
 // Keep the checker as a Rust-owned function; script cannot replace it via globals.
 const REGISTRATION_PRELUDE: &str = r#"
-(function (storageEnabled, snapshot, settingsEnabled, configuration, settingsWritable, encode64, decode64, hash, hmacSha256) {
+(function (storageEnabled, snapshot, settingsEnabled, configuration, settingsWritable, codecs) {
+    // Capture private Rust callbacks before executing extension code.
+    const encode64 = codecs.encode64;
+    const decode64 = codecs.decode64;
+    const hash = codecs.hash;
+    const hmacSha256 = codecs.hmacSha256;
     const providers = Object.create(null);
     const keys = Object.keys;
     const stringify = JSON.stringify;
@@ -342,12 +347,15 @@ fn run_hook_with_event(script: &[u8], budget: Duration, invoke: bool, abort: Arc
     let context = Context::full(&runtime).map_err(|_| VmError::Init)?;
     let result = context.with(|ctx| -> rquickjs::Result<(String, String)> {
         let setup: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
-        let encode = rquickjs::Function::new(ctx.clone(), diagnostic_base64_encode)?;
-        let decode = rquickjs::Function::new(ctx.clone(), diagnostic_base64_decode)?;
-        let hash = rquickjs::Function::new(ctx.clone(), diagnostic_hash)?;
-        let hmac = rquickjs::Function::new(ctx.clone(), diagnostic_hmac_sha256)?;
+        // rquickjs 0.14 implements IntoArgs for tuples of at most seven
+        // elements. Group pure callbacks in a private object, not globals.
+        let codecs = rquickjs::Object::new(ctx.clone())?;
+        codecs.set("encode64", rquickjs::Function::new(ctx.clone(), diagnostic_base64_encode)?)?;
+        codecs.set("decode64", rquickjs::Function::new(ctx.clone(), diagnostic_base64_decode)?)?;
+        codecs.set("hash", rquickjs::Function::new(ctx.clone(), diagnostic_hash)?)?;
+        codecs.set("hmacSha256", rquickjs::Function::new(ctx.clone(), diagnostic_hmac_sha256)?)?;
         let check: rquickjs::Function = setup.call((snapshot.is_some(), snapshot.unwrap_or("{}"),
-            configuration.is_some(), configuration.unwrap_or("{}"), writable, encode, decode, hash, hmac))?;
+            configuration.is_some(), configuration.unwrap_or("{}"), writable, codecs))?;
         ctx.eval::<(), _>(source)?;
         let values: rquickjs::Array = check.call((invoke,event.unwrap_or("")))?;
         Ok((values.get::<String>(0)?, values.get::<String>(1)?))
@@ -616,6 +624,10 @@ mod tests {
     fn pure_hash_utilities_match_standard_vectors() {
         let script = r#"myspoti.provide('audio.source',()=> {
             const u=myspoti.util;
+            if(typeof globalThis.codecs!=='undefined'||typeof globalThis.hash!=='undefined'||
+               typeof globalThis.hmacSha256!=='undefined'||typeof globalThis.encode64!=='undefined')
+                throw Error('private callbacks exposed');
+            if(u.base64Encode('abc')!=='YWJj'||u.base64Decode('YWJj')!=='abc')throw Error('codec regression');
             if(u.md5('abc')!=='900150983cd24fb0d6963f7d28e17f72')throw Error('md5');
             if(u.sha1('abc')!=='a9993e364706816aba3e25717850c26c9cd0d89d')throw Error('sha1');
             if(u.sha256('abc')!=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')throw Error('sha256');

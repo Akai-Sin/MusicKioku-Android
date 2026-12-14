@@ -142,4 +142,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Content-free status/log diagnostics | Bounded log count and final status presence through correlated invoke result, fixed host summary only ([CI #122 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49239170479)) | Full text log/status parity intentionally deferred, HTTP broker policy, device IPC, store and playback |
 
-| HTTP broker offline security policy | Exact HTTPS host scope, GET/HEAD and safe headers, bounded requests, IPv4 resolver-answer checks, digest-bound consent key; CI pending | Explicit host consent, pinned TLS transport, actual DNS/peer verification, cancellation, response/batch limits, worker HTTP bindings, IPv6, device validation |
+| HTTP broker offline security policy | Exact HTTPS host scope, GET/HEAD and safe headers, bounded requests, IPv4 resolver-answer checks, digest-bound consent key ([CI #123 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49265129324)) | Explicit host consent, pinned TLS transport, actual DNS/peer verification, cancellation, response/batch limits, worker HTTP bindings, IPv6, device validation |
+
+| HTTPS host consent management | Explicit manual exact-host grants (max eight), digest/audio-bound private records and epoch invalidation on grant/revoke; CI pending | Pinned TLS/DNS transport, cancellation, response/batch limits, worker HTTP binding, actual device/IPC validation |

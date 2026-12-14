@@ -14,6 +14,7 @@ internal object ExtensionHttpPolicy {
     const val MAX_HEADER_BYTES=2048
     const val MAX_RESPONSE_BYTES=256*1024
     const val MAX_REQUESTS=4
+    const val MAX_APPROVED_HOSTS=8
     const val DEFAULT_TIMEOUT_MS=1000L
     const val MAX_TIMEOUT_MS=2000L
 
@@ -36,12 +37,38 @@ internal object ExtensionHttpPolicy {
         return host
     }
 
-    /** Scope identifier only, to be persisted by a future explicit host-consent
-     * flow. Never treat the existence of this key as a grant. */
+    /** Scope identifier only; a key is not itself an approval. */
     fun consentKey(entry:ExtensionArchiveStore.Entry,host:String):String?{
         val base=ExtensionCapabilityPolicy.key(entry,ExtensionCapabilityPolicy.AUDIO_SOURCE)?:return null
         val canonical=canonicalHost(host)?:return null
         return base+":https:"+canonical
+    }
+
+    /** Read only exact, canonical scopes and actual boolean grants. */
+    fun approvedHosts(entry:ExtensionArchiveStore.Entry,records:Map<String,*>):List<String>{
+        val base=ExtensionCapabilityPolicy.key(entry,ExtensionCapabilityPolicy.AUDIO_SOURCE)?:return emptyList()
+        if(records[base]!=true)return emptyList()
+        val prefix=base+":https:"
+        val hosts=records.entries.asSequence().filter{it.key.startsWith(prefix)&&it.value==true}
+            .map{it.key.removePrefix(prefix)}
+            .filter{canonicalHost(it)==it}
+            .sorted().toList()
+        // Fail closed rather than grant an arbitrary subset of malformed state.
+        return if(hosts.size<=MAX_APPROVED_HOSTS)hosts else emptyList()
+    }
+
+    fun canGrant(entry:ExtensionArchiveStore.Entry,host:String,records:Map<String,*>):Boolean{
+        val key=consentKey(entry,host)?:return false
+        val base=ExtensionCapabilityPolicy.key(entry,ExtensionCapabilityPolicy.AUDIO_SOURCE)?:return false
+        if(records[base]!=true)return false
+        val prefix=base+":https:"
+        val current=records.entries.count{it.key.startsWith(prefix)&&it.value==true}
+        return current<MAX_APPROVED_HOSTS||current==MAX_APPROVED_HOSTS&&records[key]==true
+    }
+
+    fun approved(entry:ExtensionArchiveStore.Entry,host:String,records:Map<String,*>):Boolean{
+        val canonical=canonicalHost(host)?:return false
+        return canonical in approvedHosts(entry,records)
     }
 
     class Request private constructor(val uri:URI,val host:String,val method:String,

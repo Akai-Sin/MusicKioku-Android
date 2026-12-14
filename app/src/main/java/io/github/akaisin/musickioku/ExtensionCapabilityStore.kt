@@ -36,6 +36,39 @@ internal class ExtensionCapabilityStore(context:Context,private val archives:Ext
         }
     }
 
+    /** Host-owned approval records only; no DNS, HTTP or worker authority. */
+    fun httpHosts(entry:ExtensionArchiveStore.Entry):List<String> =
+        ExtensionHttpPolicy.approvedHosts(entry,prefs.all)
+
+    fun approveHttpHost(entry:ExtensionArchiveStore.Entry,host:String){
+        val key=ExtensionHttpPolicy.consentKey(entry,host)?:error("Invalid HTTPS scope.")
+        epochs.invalidate(entry.id){
+            archives.verifiedSnapshot(entry)
+            check(ExtensionHttpPolicy.canGrant(entry,host,prefs.all)){"HTTPS approval denied or host limit reached."}
+            check(prefs.edit().putBoolean(key,true).commit()){"Could not approve HTTPS scope."}
+        }
+    }
+
+    fun revokeHttpHost(entry:ExtensionArchiveStore.Entry,host:String){
+        val key=ExtensionHttpPolicy.consentKey(entry,host)?:error("Invalid HTTPS scope.")
+        epochs.invalidate(entry.id){
+            check(prefs.edit().remove(key).commit()){"Could not revoke HTTPS scope."}
+        }
+    }
+
+    /** For the future broker's short admission/result decisions only.
+     * Never hold this lock while resolving DNS or doing network I/O.
+     * Host is checked against persisted consent, not inferred as approved
+     * from a requested URL. Use the original invocation lease. */
+    fun <T> withHttpApproval(entry:ExtensionArchiveStore.Entry,lease:ExtensionConsentEpoch.Lease,
+        host:String,action:()->T):T?{
+        if(entry.id!=lease.id)return null
+        return epochs.ifCurrent(lease,{ExtensionHttpPolicy.approved(entry,host,prefs.all)}){
+            archives.verifiedSnapshot(entry)
+            action()
+        }
+    }
+
     /** Host-owned access. Never pass the namespace or file path to JavaScript.
      * Capture a lease before verifying the archive and check again on access. */
     fun <T> withStorage(entry:ExtensionArchiveStore.Entry,action:(ExtensionPrivateStorage.Namespace)->T):T?{

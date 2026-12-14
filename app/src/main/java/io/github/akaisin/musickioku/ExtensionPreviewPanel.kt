@@ -26,6 +26,7 @@ internal fun ExtensionPreviewPanel(){
     var secretEditor by remember{mutableStateOf<Triple<ExtensionArchiveStore.Entry,String,Boolean>?>(null)}
     var settingsEditor by remember{mutableStateOf<ExtensionSettings.Editor?>(null)}
     var eventReview by remember{mutableStateOf<Pair<ExtensionArchiveStore.Entry,String>?>(null)}
+    var httpEditor by remember{mutableStateOf<Pair<ExtensionArchiveStore.Entry,List<String>>?>(null)}
     var storageApprovals by remember{mutableStateOf<Set<String>>(emptySet())}
     var storageReview by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
     var storageClear by remember{mutableStateOf<ExtensionArchiveStore.Entry?>(null)}
@@ -87,7 +88,7 @@ internal fun ExtensionPreviewPanel(){
     }
     Column(verticalArrangement=Arrangement.spacedBy(6.dp)){
         Text("Extensions",style=MaterialTheme.typography.titleMedium)
-        Text("Inspect and store a desktop extension ZIP. Stored packages are disabled. Approved packages can be checked once in the isolated runtime; no network permissions.",
+        Text("Inspect and store a desktop extension ZIP. Stored packages are disabled. Approved packages can be checked once in the isolated runtime. HTTPS approvals can be recorded but networking is not enabled.",
             style=MaterialTheme.typography.bodySmall)
         Row{
             OutlinedButton(enabled=!busy,onClick={picker.launch(arrayOf("application/zip","application/x-zip-compressed","application/octet-stream"))}){
@@ -171,6 +172,12 @@ internal fun ExtensionPreviewPanel(){
                             requestStatus=entry.fileName to status
                         }}){Text("Validate execution request")}
                         if(approved){
+                            TextButton(enabled=!busy,onClick={task{
+                                httpEditor=entry to withContext(Dispatchers.IO){
+                                    store.verifiedSnapshot(entry)
+                                    capabilities.httpHosts(entry)
+                                }
+                            }}){Text("HTTPS permissions")}
                             val storageApproved=entry.fileName in storageApprovals
                             Text(if(storageApproved)"Private storage: approved for hook tests" else "Private storage: not approved",
                                 style=MaterialTheme.typography.bodySmall)
@@ -196,6 +203,23 @@ internal fun ExtensionPreviewPanel(){
                 }
             }
         }
+    }
+    httpEditor?.let{(entry,hosts)->
+        ExtensionHttpPermissionsPanel(entry,hosts,busy,onGrant={host->
+            httpEditor=null
+            task{
+                withContext(Dispatchers.IO){capabilities.approveHttpHost(entry,host)}
+                reload()
+                httpEditor=entry to withContext(Dispatchers.IO){capabilities.httpHosts(entry)}
+            }
+        },onRevoke={host->
+            httpEditor=null
+            task{
+                withContext(Dispatchers.IO){capabilities.revokeHttpHost(entry,host)}
+                reload()
+                httpEditor=entry to withContext(Dispatchers.IO){capabilities.httpHosts(entry)}
+            }
+        },onClose={httpEditor=null})
     }
     settingsEditor?.let{editor->
         ExtensionSettingsPanel(editor,busy,onSave={drafts->task{

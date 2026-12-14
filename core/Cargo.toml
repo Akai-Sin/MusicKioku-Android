@@ -10,6 +10,11 @@ crate-type = ["cdylib", "rlib"]
 jni = "=0.21.1"
 anyhow = "=1.0.104"
 base64 = "=0.22.1"
+# Pure desktop-compatible extension digest utilities. Exact PC lock versions.
+md-5 = "=0.10.6"
+sha1 = "=0.10.7"
+sha2 = "=0.10.9"
+hmac = "=0.12.1"
 bytes = "=1.12.1"
 log = "=0.4.34"
 mpeg2ts-reader = "=0.18.2"

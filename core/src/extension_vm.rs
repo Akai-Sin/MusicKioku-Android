@@ -4,6 +4,10 @@
 //! Bounded pure codec callbacks do not access host data.
 //! A VM is fresh for each invocation. This is not an OS security boundary.
 use rquickjs::{Context, Runtime};
+use sha2::{Digest, Sha256};
+use sha1::Sha1;
+use md5::Md5;
+use hmac::{Hmac, Mac};
 use base64::{Engine as _, engine::general_purpose::{STANDARD, STANDARD_NO_PAD}};
 use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
@@ -72,11 +76,33 @@ fn diagnostic_base64_decode(input: String, raw: bool) -> String {
     if value.len() > RESULT_LIMIT { String::new() } else { value }
 }
 
+// Compatibility hashes only; MD5/SHA-1 are not used for security decisions.
+// Pure callbacks accept only supplied UTF-8 strings, with a per-call bound.
+// Never access Keystore, account tokens, network or host data.
+fn diagnostic_hash(algorithm: String, input: String) -> String {
+    if input.len() > RESULT_LIMIT { return String::new(); }
+    match algorithm.as_str() {
+        "md5" => format!("{:x}", Md5::digest(input.as_bytes())),
+        "sha1" => format!("{:x}", Sha1::digest(input.as_bytes())),
+        "sha256" => format!("{:x}", Sha256::digest(input.as_bytes())),
+        _ => String::new(),
+    }
+}
+
+fn diagnostic_hmac_sha256(key: String, message: String) -> String {
+    if key.len() > RESULT_LIMIT || message.len() > RESULT_LIMIT { return String::new(); }
+    let Ok(mut mac) = <Hmac<Sha256> as Mac>::new_from_slice(key.as_bytes()) else {
+        return String::new();
+    };
+    mac.update(message.as_bytes());
+    format!("{:x}", mac.finalize().into_bytes())
+}
+
 // A deliberately narrow subset of the pinned desktop prelude: provide(name, fn),
 // provide(map), onProvide, and dot/dash alias lookup. Optional synthetic invocation.
 // Keep the checker as a Rust-owned function; script cannot replace it via globals.
 const REGISTRATION_PRELUDE: &str = r#"
-(function (storageEnabled, snapshot, settingsEnabled, configuration, settingsWritable, encode64, decode64) {
+(function (storageEnabled, snapshot, settingsEnabled, configuration, settingsWritable, encode64, decode64, hash, hmacSha256) {
     const providers = Object.create(null);
     const keys = Object.keys;
     const stringify = JSON.stringify;
@@ -126,7 +152,21 @@ const REGISTRATION_PRELUDE: &str = r#"
     // Diagnostic log calls are accepted for compatibility but deliberately
     // discarded without coercing or serializing arbitrary user values.
     const discardLog = function() {};
+    // Native callbacks are bounded individually; also cap invocation count
+    // to limit cumulative native work between cooperative interrupt checks.
+    let hashCalls = 0;
+    function boundedHash(algorithm, value) {
+        if (++hashCalls > 256) throw Error('Hash limit');
+        return hash(algorithm, asText(value));
+    }
     const util = freeze({
+        md5: function(value) { return boundedHash('md5', value); },
+        sha1: function(value) { return boundedHash('sha1', value); },
+        sha256: function(value) { return boundedHash('sha256', value); },
+        hmacSha256: function(key, message) {
+            if (++hashCalls > 256) throw Error('Hash limit');
+            return hmacSha256(str(key || ''), str(message || ''));
+        },
         base64Encode: function(value) { return encode64(asText(value), false); },
         base64Decode: function(value) { return decode64(asText(value), false); }
     });
@@ -304,8 +344,10 @@ fn run_hook_with_event(script: &[u8], budget: Duration, invoke: bool, abort: Arc
         let setup: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
         let encode = rquickjs::Function::new(ctx.clone(), diagnostic_base64_encode)?;
         let decode = rquickjs::Function::new(ctx.clone(), diagnostic_base64_decode)?;
+        let hash = rquickjs::Function::new(ctx.clone(), diagnostic_hash)?;
+        let hmac = rquickjs::Function::new(ctx.clone(), diagnostic_hmac_sha256)?;
         let check: rquickjs::Function = setup.call((snapshot.is_some(), snapshot.unwrap_or("{}"),
-            configuration.is_some(), configuration.unwrap_or("{}"), writable, encode, decode))?;
+            configuration.is_some(), configuration.unwrap_or("{}"), writable, encode, decode, hash, hmac))?;
         ctx.eval::<(), _>(source)?;
         let values: rquickjs::Array = check.call((invoke,event.unwrap_or("")))?;
         Ok((values.get::<String>(0)?, values.get::<String>(1)?))
@@ -570,6 +612,30 @@ mod tests {
         assert!(run_hook_result(script,BUDGET,true).is_err());
         assert_eq!(run_hook_with_context(script,BUDGET,false,Arc::new(AtomicBool::new(false)),None,Some(config)),Err(VmError::InvalidInput));
     }
+    #[test]
+    fn pure_hash_utilities_match_standard_vectors() {
+        let script = r#"myspoti.provide('audio.source',()=> {
+            const u=myspoti.util;
+            if(u.md5('abc')!=='900150983cd24fb0d6963f7d28e17f72')throw Error('md5');
+            if(u.sha1('abc')!=='a9993e364706816aba3e25717850c26c9cd0d89d')throw Error('sha1');
+            if(u.sha256('abc')!=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')throw Error('sha256');
+            if(u.sha256(null)!=='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')throw Error('empty');
+            if(u.hmacSha256('key','The quick brown fox jumps over the lazy dog')!=='f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8')throw Error('hmac');
+            return null;
+        })"#;
+        assert_eq!(run_hook_result(script.as_bytes(),BUDGET,true),Ok("no-result".into()));
+    }
+
+    #[test]
+    fn hash_input_and_invocation_limits_are_enforced() {
+        assert_eq!(diagnostic_hash("sha256".into(),"é".repeat(32769)),"");
+        assert_eq!(diagnostic_hash("unknown".into(),"abc".into()),"");
+        assert_eq!(diagnostic_hmac_sha256("a".repeat(65537),"x".into()),"");
+        assert_eq!(diagnostic_hmac_sha256("key".into(),"x".repeat(65537)),"");
+        let script=b"myspoti.provide('audio.source',()=>{for(let i=0;i<257;i++)myspoti.util.sha256('a');return null})";
+        assert!(run_hook_result(script,BUDGET,true).is_err());
+    }
+
     #[test]
     fn pure_host_utilities_match_desktop_codec_and_query_shapes() {
         let script = r#"myspoti.provide('audio.source',()=> {

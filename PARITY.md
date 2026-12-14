@@ -136,4 +136,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Encrypted extension secret vault | Host-only AES-256-GCM per-digest Keystore key, masked input, declared-field validation, encrypted atomic persistence and deletion ([CI #118 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49204350675)) | Android Keystore device validation, scoped secret-use broker (no raw IPC), host API, store and playback |
 
-| Bounded pure host utilities | Query/Base64/raw codecs, invocation-local status and discarded log/console compatibility in isolated VM; CI pending | Hash/HMAC, real host log/status delivery, permission-scoped network broker, store, device validation and playback |
+| Bounded pure host utilities | Query/Base64/raw codecs, invocation-local status and discarded log/console compatibility in isolated VM ([CI #119 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49205963009)) | Hash/HMAC, real host log/status delivery, permission-scoped network broker, store, device validation and playback |
+
+| Pure digest and HMAC utilities | Pinned RustCrypto MD5/SHA-1/SHA-256/HMAC-SHA256 UTF-8 utilities, bounded input/call quota, no host credentials; CI pending | Locked dependency/build validation, scoped status/log delivery, network broker, store and playback |

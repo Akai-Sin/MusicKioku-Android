@@ -1,8 +1,10 @@
 //! Host-free QuickJS execution foundation.
 //! Mirrors the pinned desktop runtime's Runtime/Context/interrupt mechanism.
-//! No loader, host function, filesystem, HTTP or package activation.
+//! No loader, privileged host function, filesystem, HTTP or package activation.
+//! Bounded pure codec callbacks do not access host data.
 //! A VM is fresh for each invocation. This is not an OS security boundary.
 use rquickjs::{Context, Runtime};
+use base64::{Engine as _, engine::general_purpose::{STANDARD, STANDARD_NO_PAD}};
 use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
@@ -46,11 +48,35 @@ pub(crate) fn evaluate_string(script: &str, budget: Duration) -> Result<String, 
     Ok(value)
 }
 
+// Pure bounded codecs mirror desktop UTF-8 and raw-byte helpers. No I/O,
+// credentials, ambient application data or new dependencies.
+fn diagnostic_base64_encode(input: String, raw: bool) -> String {
+    if input.len() > RESULT_LIMIT { return String::new(); }
+    let encoded = if raw {
+        let bytes: Vec<u8> = input.chars().map(|c| c as u8).collect();
+        STANDARD.encode(bytes)
+    } else { STANDARD.encode(input.as_bytes()) };
+    if encoded.len() > RESULT_LIMIT { String::new() } else { encoded }
+}
+
+fn diagnostic_base64_decode(input: String, raw: bool) -> String {
+    if input.len() > RESULT_LIMIT { return String::new(); }
+    let clean: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    let decoded = STANDARD.decode(&clean).or_else(|_| {
+        let normalized = clean.replace('-', "+").replace('_', "/");
+        STANDARD_NO_PAD.decode(normalized.trim_end_matches('='))
+    });
+    let Ok(bytes) = decoded else { return String::new(); };
+    let value: String = if raw { bytes.into_iter().map(char::from).collect() }
+        else { String::from_utf8_lossy(&bytes).into_owned() };
+    if value.len() > RESULT_LIMIT { String::new() } else { value }
+}
+
 // A deliberately narrow subset of the pinned desktop prelude: provide(name, fn),
 // provide(map), onProvide, and dot/dash alias lookup. Optional synthetic invocation.
 // Keep the checker as a Rust-owned function; script cannot replace it via globals.
 const REGISTRATION_PRELUDE: &str = r#"
-(function (storageEnabled, snapshot, settingsEnabled, configuration, settingsWritable) {
+(function (storageEnabled, snapshot, settingsEnabled, configuration, settingsWritable, encode64, decode64) {
     const providers = Object.create(null);
     const keys = Object.keys;
     const stringify = JSON.stringify;
@@ -58,6 +84,64 @@ const REGISTRATION_PRELUDE: &str = r#"
     const str = String;
     const freeze = Object.freeze;
     const create = Object.create;
+    const uriEncode = encodeURIComponent;
+    const isArray = Array.isArray;
+    const trim = Function.prototype.call.bind(String.prototype.trim);
+    const asText = function(value) { return value == null ? '' : str(value); };
+    const MAX_TEXT = 65536;
+    function query(params) {
+        if (!params || typeof params !== 'object') return '';
+        const names = keys(params);
+        if (names.length > 256) throw Error('Query limit');
+        let out = '', count = 0;
+        function add(key, value) {
+            if (value == null) return;
+            if (++count > 256 || key.length > MAX_TEXT) throw Error('Query limit');
+            const text = str(value);
+            if (text.length > MAX_TEXT) throw Error('Query limit');
+            const part = uriEncode(key) + '=' + uriEncode(text);
+            if (out.length + part.length + (out.length ? 1 : 0) > MAX_TEXT)
+                throw Error('Query limit');
+            out += (out.length ? '&' : '') + part;
+        }
+        for (let i = 0; i < names.length; i++) {
+            const key = names[i], value = params[key];
+            if (isArray(value)) {
+                if (value.length > 256) throw Error('Query limit');
+                for (let j = 0; j < value.length; j++) add(key, value[j]);
+            } else add(key, value);
+        }
+        return out;
+    }
+    let statusText = '';
+    const status = freeze({
+        set: function(value) {
+            const text = trim(str(value || ''));
+            if (text.length > 1024) throw Error('Status limit');
+            statusText = text;
+        },
+        get: function() { return statusText; },
+        clear: function() { statusText = ''; }
+    });
+    // Diagnostic log calls are accepted for compatibility but deliberately
+    // discarded without coercing or serializing arbitrary user values.
+    const discardLog = function() {};
+    const util = freeze({
+        base64Encode: function(value) { return encode64(asText(value), false); },
+        base64Decode: function(value) { return decode64(asText(value), false); }
+    });
+    Object.defineProperty(globalThis, 'btoa', {
+        value: function(value) { return encode64(str(value || ''), true); },
+        writable: false, configurable: false
+    });
+    Object.defineProperty(globalThis, 'atob', {
+        value: function(value) { return decode64(str(value || ''), true); },
+        writable: false, configurable: false
+    });
+    Object.defineProperty(globalThis, 'console', {
+        value: freeze({log: discardLog, info: discardLog, warn: discardLog, error: discardLog}),
+        writable: false, configurable: false
+    });
     const state = create(null);
     if (storageEnabled) {
         const initial = parse(snapshot);
@@ -85,6 +169,10 @@ const REGISTRATION_PRELUDE: &str = r#"
     }
     let listeners = [];
     const api = {
+        query: query,
+        status: status,
+        util: util,
+        log: discardLog,
         on: function(name, fn) {
             if (str(name) !== 'setting' || typeof fn !== 'function') return;
             if (listeners.length >= 32) throw Error('Listener limit');
@@ -214,8 +302,10 @@ fn run_hook_with_event(script: &[u8], budget: Duration, invoke: bool, abort: Arc
     let context = Context::full(&runtime).map_err(|_| VmError::Init)?;
     let result = context.with(|ctx| -> rquickjs::Result<(String, String)> {
         let setup: rquickjs::Function = ctx.eval(REGISTRATION_PRELUDE)?;
+        let encode = rquickjs::Function::new(ctx.clone(), diagnostic_base64_encode)?;
+        let decode = rquickjs::Function::new(ctx.clone(), diagnostic_base64_decode)?;
         let check: rquickjs::Function = setup.call((snapshot.is_some(), snapshot.unwrap_or("{}"),
-            configuration.is_some(), configuration.unwrap_or("{}"), writable))?;
+            configuration.is_some(), configuration.unwrap_or("{}"), writable, encode, decode))?;
         ctx.eval::<(), _>(source)?;
         let values: rquickjs::Array = check.call((invoke,event.unwrap_or("")))?;
         Ok((values.get::<String>(0)?, values.get::<String>(1)?))
@@ -480,6 +570,43 @@ mod tests {
         assert!(run_hook_result(script,BUDGET,true).is_err());
         assert_eq!(run_hook_with_context(script,BUDGET,false,Arc::new(AtomicBool::new(false)),None,Some(config)),Err(VmError::InvalidInput));
     }
+    #[test]
+    fn pure_host_utilities_match_desktop_codec_and_query_shapes() {
+        let script = r#"myspoti.provide('audio.source',()=> {
+            const q = myspoti.query({artist:'日本 語',list:['a',null,'b&c'],skip:null,n:2});
+            if(q!=='artist=%E6%97%A5%E6%9C%AC%20%E8%AA%9E&list=a&list=b%26c&n=2')throw Error('query');
+            if(myspoti.util.base64Encode('日本')!=='5pel5pys')throw Error('encode');
+            if(myspoti.util.base64Decode('5pel 5pys')!=='日本')throw Error('decode');
+            if(myspoti.util.base64Decode('_w')!=='\ufffd')throw Error('lossy');
+            if(btoa('\xff')!=='/w=='||atob('_w')!=='\xff')throw Error('raw');
+            if(myspoti.util.base64Decode('%%%')!=='')throw Error('invalid');
+            if(typeof myspoti.http!=='undefined'||typeof myspoti.auth!=='undefined'||
+               typeof myspoti.notify!=='undefined'||typeof myspoti.util.sleep!=='undefined')throw Error('privilege');
+            return null;
+        })"#;
+        assert_eq!(run_hook_result(script.as_bytes(), BUDGET, true), Ok("no-result".into()));
+    }
+
+    #[test]
+    fn diagnostic_status_and_logs_are_local_and_bounded() {
+        let script = r#"myspoti.provide('audio.source',()=> {
+            if(myspoti.status.get()!=='')throw Error();
+            myspoti.status.set(' ready ');
+            if(myspoti.status.get()!=='ready')throw Error();
+            myspoti.log({toJSON(){throw Error('must not serialize')}});
+            console.warn('diagnostic only');
+            myspoti.status.clear();
+            if(myspoti.status.get()!=='')throw Error();
+            return null;
+        })"#;
+        assert_eq!(run_hook_result(script.as_bytes(), BUDGET, true), Ok("no-result".into()));
+        assert_eq!(run_hook_result(script.as_bytes(), BUDGET, true), Ok("no-result".into()));
+        assert!(run_hook_result(b"myspoti.provide('audio.source',()=>{myspoti.status.set('x'.repeat(1025));return null})",BUDGET,true).is_err());
+        assert!(run_hook_result(b"myspoti.provide('audio.source',()=>{myspoti.query({a:'x'.repeat(65536)});return null})",BUDGET,true).is_err());
+        assert_eq!(diagnostic_base64_encode("x".repeat(65537), false), "");
+        assert_eq!(diagnostic_base64_decode("x".repeat(65537), false), "");
+    }
+
     #[test]
     fn setting_event_dispatch_is_explicit_and_read_only() {
         let script = b"let removed=()=>{throw Error()};myspoti.on('setting',removed);myspoti.off('setting',removed);myspoti.on('setting',e=>{if(e.key!=='verify'||e.value!==null||!e.pressed||myspoti.settings.get('quality')!=='high'||typeof myspoti.settings.set!=='undefined'||typeof myspoti.storage!=='undefined')throw Error()});myspoti.provide('audio.source',()=>{throw Error()})";

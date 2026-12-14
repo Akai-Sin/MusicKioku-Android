@@ -134,4 +134,6 @@ This completes the confirmed Phase 3 handoff. Physical-device playback, behaviou
 
 | Settings and button event diagnostics | Explicit confirmed saved setting/button event, bounded on/off listener dispatch with read-only ordinary settings and no writes, correlated isolated result ([CI #117 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49062769137)) | Automatic lifecycle events, async events, secure secrets, Android IPC validation, host API and playback |
 
-| Encrypted extension secret vault | Host-only AES-256-GCM per-digest Keystore key, masked input, declared-field validation, encrypted atomic persistence and deletion; CI pending | Android Keystore device validation, scoped secret-use broker (no raw IPC), host API, store and playback |
+| Encrypted extension secret vault | Host-only AES-256-GCM per-digest Keystore key, masked input, declared-field validation, encrypted atomic persistence and deletion ([CI #118 passed](https://github.com/Akai-Sin/MusicKioku-Android/actions/runs/49204350675)) | Android Keystore device validation, scoped secret-use broker (no raw IPC), host API, store and playback |
+
+| Bounded pure host utilities | Query/Base64/raw codecs, invocation-local status and discarded log/console compatibility in isolated VM; CI pending | Hash/HMAC, real host log/status delivery, permission-scoped network broker, store, device validation and playback |

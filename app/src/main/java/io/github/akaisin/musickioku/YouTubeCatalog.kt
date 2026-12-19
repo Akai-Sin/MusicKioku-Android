@@ -45,6 +45,16 @@ class YouTubeCatalog {
     }
 
     @Synchronized
+    internal fun playlist(id: String, continuation: String? = null): CatalogParser.PlaylistPage {
+        require(CatalogParser.validPlaylistId(id))
+        val body = if (continuation != null) {
+            require(CatalogParser.validBrowseParams(continuation))
+            JSONObject().put("continuation", continuation)
+        } else JSONObject().put("browseId", "VL$id")
+        return CatalogParser.playlistPage(call("browse", body), continuation = continuation != null)
+    }
+
+    @Synchronized
     internal fun artist(artistId: String): CatalogParser.ArtistPool {
         require(CatalogParser.artistBrowseId.matches(artistId))
         return CatalogParser.artistPool(call("browse", JSONObject().put("browseId", artistId)))

@@ -43,11 +43,13 @@ object CatalogParser {
         .mapNotNull { it.optJSONObject("musicResponsiveListItemRenderer")?.let(::parseRow) }
 
     internal data class HomeChip(val title: String, val params: String?, val selected: Boolean)
-    internal data class HomeCard(val title: String, val subtitle: String, val url: String, val track: CatalogTrack? = null)
+    internal data class HomeCard(val title: String, val subtitle: String, val url: String,
+        val track: CatalogTrack? = null, val playlistId: String? = null)
     internal data class HomeShelf(val title: String, val tracks: List<CatalogTrack>, val cards: List<HomeCard>)
     internal data class HomePage(val chips: List<HomeChip>, val shelves: List<HomeShelf>, val continuation: String?)
 
     internal fun validBrowseParams(value: String): Boolean = browseParams.matches(value)
+    internal fun validPlaylistId(value: String): Boolean = playlistId.matches(value)
 
     internal fun homePage(root: JSONObject, continuation: Boolean): HomePage {
         val section = if (continuation) {
@@ -102,22 +104,72 @@ object CatalogParser {
             val track = CatalogTrack(video, title, names.joinToString(", ").take(500), "", names, primaryArtistId(byline))
             return HomeCard(title, text(subtitle), track.officialUrl, track)
         }
-        val playlist = nav.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId")?.takeIf(playlistId::matches)
         val id = browseId(card)
+        val playlist = nav.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId")?.takeIf(::validPlaylistId)
+            ?: id.removePrefix("VL").takeIf { pageType(card) == "MUSIC_PAGE_TYPE_PLAYLIST" && validPlaylistId(it) }
         val url = when {
             playlist != null -> "https://music.youtube.com/playlist?list=$playlist"
-            pageType(card) == "MUSIC_PAGE_TYPE_PLAYLIST" && playlistId.matches(id.removePrefix("VL")) ->
-                "https://music.youtube.com/playlist?list=${id.removePrefix("VL")}"
             pageType(card) == "MUSIC_PAGE_TYPE_ALBUM" && albumBrowseId.matches(id) -> "https://music.youtube.com/browse/$id"
             pageType(card) in artistPages && artistBrowseId.matches(id) -> "https://music.youtube.com/browse/$id"
             else -> return null
         }
-        return HomeCard(title, text(subtitle), url)
+        return HomeCard(title, text(subtitle), url, playlistId = playlist)
     }
 
     private fun videoType(nav: JSONObject?): String? = nav?.optJSONObject("watchEndpoint")
         ?.optJSONObject("watchEndpointMusicSupportedConfigs")?.optJSONObject("watchEndpointMusicConfig")
         ?.optString("musicVideoType")?.takeIf(String::isNotBlank)
+
+    internal data class PlaylistPage(val title: String, val tracks: List<CatalogTrack>, val continuation: String?, val mixId: String?)
+
+    internal fun playlistPage(root: JSONObject, continuation: Boolean): PlaylistPage {
+        val title: String
+        val rows: JSONArray
+        val shelf: JSONObject?
+        val mix: String?
+        if (continuation) {
+            val contents = root.optJSONObject("continuationContents")
+            shelf = contents?.optJSONObject("musicPlaylistShelfContinuation") ?: contents?.optJSONObject("musicShelfContinuation")
+            rows = objects(root.optJSONArray("onResponseReceivedActions")).firstNotNullOfOrNull {
+                it.optJSONObject("appendContinuationItemsAction")?.optJSONArray("continuationItems")
+            } ?: shelf?.optJSONArray("contents") ?: error("Unexpected YouTube Music playlist continuation.")
+            title = ""
+            mix = null
+        } else {
+            val page = root.optJSONObject("contents")?.optJSONObject("twoColumnBrowseResultsRenderer")
+                ?: error("Unexpected YouTube Music playlist response.")
+            val header = browseHeader(page) ?: error("Missing YouTube Music playlist header.")
+            title = text(header.optJSONObject("title"))
+            val sections = page.optJSONObject("secondaryContents")?.optJSONObject("sectionListRenderer")?.optJSONArray("contents")
+            shelf = objects(sections).firstNotNullOfOrNull {
+                it.optJSONObject("musicPlaylistShelfRenderer") ?: it.optJSONObject("musicShelfRenderer")
+            }
+            rows = shelf?.optJSONArray("contents") ?: JSONArray()
+            mix = objects(header.optJSONArray("buttons")).asSequence()
+                .flatMap { objects(it.optJSONObject("menuRenderer")?.optJSONArray("items")).asSequence() }
+                .firstNotNullOfOrNull { row ->
+                    row.optJSONObject("menuNavigationItemRenderer")?.let(::endpoint)
+                        ?.optJSONObject("watchPlaylistEndpoint")?.optString("playlistId")
+                        ?.takeIf { it.startsWith("RDAMPL") && artistRadioId.matches(it) }
+                }
+        }
+        val entries = objects(rows)
+        val token = entries.firstNotNullOfOrNull { entry ->
+            entry.optJSONObject("continuationItemRenderer")?.optJSONObject("continuationEndpoint")
+                ?.optJSONObject("continuationCommand")?.optString("token")?.takeIf(::validBrowseParams)
+        } ?: shelf?.optJSONArray("continuations")?.optJSONObject(0)?.optJSONObject("nextContinuationData")
+            ?.optString("continuation")?.takeIf(::validBrowseParams)
+        val tracks = entries.mapNotNull { it.optJSONObject("musicResponsiveListItemRenderer")?.let(::parseRow) }.take(150)
+        return PlaylistPage(title, tracks, token, mix)
+    }
+
+    private fun browseHeader(page: JSONObject): JSONObject? {
+        val first = page.optJSONArray("tabs")?.optJSONObject(0)?.optJSONObject("tabRenderer")?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")?.optJSONArray("contents")?.optJSONObject(0)
+        return first?.optJSONObject("musicResponsiveHeaderRenderer")
+            ?: first?.optJSONObject("musicEditablePlaylistDetailHeaderRenderer")?.optJSONObject("header")
+                ?.optJSONObject("musicResponsiveHeaderRenderer")
+    }
 
     internal data class ArtistPool(val tracks: List<CatalogTrack>, val radioId: String?)
 
@@ -139,12 +191,7 @@ object CatalogParser {
     internal fun albumPool(root: JSONObject, albumId: String): List<CatalogTrack> {
         val page = root.optJSONObject("contents")?.optJSONObject("twoColumnBrowseResultsRenderer")
             ?: error("Unexpected YouTube Music album response.")
-        val contents = page.optJSONArray("tabs")?.optJSONObject(0)?.optJSONObject("tabRenderer")?.optJSONObject("content")
-            ?.optJSONObject("sectionListRenderer")?.optJSONArray("contents")?.optJSONObject(0)
-        val header = contents?.optJSONObject("musicResponsiveHeaderRenderer")
-            ?: contents?.optJSONObject("musicEditablePlaylistDetailHeaderRenderer")?.optJSONObject("header")
-                ?.optJSONObject("musicResponsiveHeaderRenderer")
-            ?: error("Missing YouTube Music album header.")
+        val header = browseHeader(page) ?: error("Missing YouTube Music album header.")
         val title = text(header.optJSONObject("title"))
         val byline = objects(header.optJSONObject("straplineTextOne")?.optJSONArray("runs"))
         val names = byline.filter { browseId(it).isNotEmpty() }.map { it.optString("text").trim().take(500) }

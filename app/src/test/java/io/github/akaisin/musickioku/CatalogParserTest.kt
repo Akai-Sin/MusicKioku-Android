@@ -120,6 +120,7 @@ class CatalogParserTest {
         assertEquals(listOf("Quick picks", "Playlists"), page.shelves.map { it.title })
         assertEquals("abcdefghijk", page.shelves[0].tracks.single().id)
         assertEquals("https://music.youtube.com/playlist?list=RDCLAKexample", page.shelves[1].cards.single().url)
+        assertEquals("RDCLAKexample", page.shelves[1].cards.single().playlistId)
 
         val next = JSONObject().put("continuationContents", JSONObject().put("sectionListContinuation", JSONObject()
             .put("contents", JSONArray(listOf(shelf("More tracks", row("12345678901")))))))
@@ -127,6 +128,34 @@ class CatalogParserTest {
         assertTrue(second.chips.isEmpty())
         assertNull(second.continuation)
         assertEquals("12345678901", second.shelves.single().tracks.single().id)
+    }
+
+    @Test fun guestPlaylistPreservesDuplicatesAndReadsBothContinuationShapes() {
+        val id = "abcdefghijk"
+        val title = JSONObject().put("runs", JSONArray(listOf(run("Test playlist"))))
+        val menuRow = JSONObject().put("menuNavigationItemRenderer", JSONObject().put("navigationEndpoint",
+            JSONObject().put("watchPlaylistEndpoint", JSONObject().put("playlistId", "RDAMPLexample"))))
+        val header = JSONObject().put("title", title).put("buttons", JSONArray(listOf(JSONObject()
+            .put("menuRenderer", JSONObject().put("items", JSONArray(listOf(menuRow)))))))
+        val token = JSONObject().put("continuationItemRenderer", JSONObject().put("continuationEndpoint",
+            JSONObject().put("continuationCommand", JSONObject().put("token", "next_1"))))
+        val shelf = JSONObject().put("musicPlaylistShelfRenderer", JSONObject().put("contents",
+            JSONArray(listOf(row(id), row(id), token))))
+        val page = JSONObject().put("tabs", browseTabs(sectionList(JSONObject().put("musicResponsiveHeaderRenderer", header))))
+            .put("secondaryContents", sectionList(shelf))
+        val root = JSONObject().put("contents", JSONObject().put("twoColumnBrowseResultsRenderer", page))
+        val first = CatalogParser.playlistPage(root, continuation = false)
+        assertEquals("Test playlist", first.title)
+        assertEquals(listOf(id, id), first.tracks.map { it.id })
+        assertEquals("next_1", first.continuation)
+        assertEquals("RDAMPLexample", first.mixId)
+
+        val appended = JSONObject().put("onResponseReceivedActions", JSONArray(listOf(JSONObject()
+            .put("appendContinuationItemsAction", JSONObject().put("continuationItems", JSONArray(listOf(row(id))))))))
+        val continued = JSONObject().put("continuationContents", JSONObject().put("musicPlaylistShelfContinuation",
+            JSONObject().put("contents", JSONArray(listOf(row(id), token)))))
+        assertEquals(id, CatalogParser.playlistPage(appended, continuation = true).tracks.single().id)
+        assertEquals("next_1", CatalogParser.playlistPage(continued, continuation = true).continuation)
     }
 
     private fun radioRow(id: String, video: Boolean = false, wrap: Boolean = false): JSONObject {
